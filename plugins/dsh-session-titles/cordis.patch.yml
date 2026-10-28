@@ -1,0 +1,17 @@
+# dsh-session-titles bundle patch
+#
+# 安装器主路径不使用本文件：它把插件复制到 ~/.dsh/plugins/dsh-session-titles，
+# 并在目标 profile 的 cordis.patch.yml 用户层用相对路径插入。
+# 本文件供 DSH 插件页 / 插件市场安装时使用。
+
+- id: session-title-llm
+  disabled: true
+
+- id: optional-session-title-all-prompts
+  disabled: true
+
+- insert:
+    - id: agent-session-titles
+      name: dsh-session-titles
+      config:
+        language: zh

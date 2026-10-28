@@ -11,6 +11,9 @@ const CODEX_MARKETPLACE_NAME = PRODUCT_NAME;
 const CODEX_PLUGIN_NAME = "codex-session-titles";
 const CLAUDE_MARKETPLACE_NAME = PRODUCT_NAME;
 const CLAUDE_PLUGIN_NAME = "claude-session-titles";
+const DSH_PLUGIN_NAME = "dsh-session-titles";
+const DSH_PATCH_START = "# >>> agent-session-titles (managed) >>>";
+const DSH_PATCH_END = "# <<< agent-session-titles (managed) <<<";
 // 0.6.0 之前的插件源名称与复制目录；升级时自动卸载，避免新旧钩子重复运行
 const LEGACY_CODEX_MARKETPLACE = { name: "codex-session-titles-marketplace", directory: "codex-session-titles" };
 const LEGACY_CLAUDE_MARKETPLACE = { name: "session-titles", directory: "session-titles" };
@@ -109,20 +112,25 @@ function section(title) {
 }
 
 function printHelp() {
-  console.log(`Agent Session Titles：Codex 与 Claude Code 会话标题插件安装器
+  console.log(`Agent Session Titles：Codex、Claude Code 与 DeepSeek Harness 会话标题插件安装器
 
 用法：
   npx --yes github:panda-z519/agent-session-titles
   npx --yes github:panda-z519/agent-session-titles --codex
   npx --yes github:panda-z519/agent-session-titles --claude
   npx --yes github:panda-z519/agent-session-titles --both
-  npx --yes github:panda-z519/agent-session-titles --both --lang en
+  npx --yes github:panda-z519/agent-session-titles --dsh --lang zh
+  npx --yes github:panda-z519/agent-session-titles --all --lang en
 
 选项：
   --lang zh|en  标题语言；首次安装默认中文，更新时保留上次选择
   --migrate     备份配置并迁移旧版用户级标题钩子
   --rules       在全局 AGENTS.md / CLAUDE.md 末尾写入（或更新）带标记的标题规则块
   --remove-rules  只删除安装器写入的标题规则块，不安装插件
+  --dsh         安装 DeepSeek Harness 插件
+  --dsh-profile <name>  指定 DSH profile，可重复；默认 desktop + web（存在时）
+  --all         Codex + Claude Code + DeepSeek Harness
+  --remove-dsh  只删除 DSH 受管块和插件副本
 
 默认不修改全局规则文件，只提示其中可能与插件规则重复或冲突的行；
 已存在的托管规则块会随重装自动更新。
@@ -130,8 +138,9 @@ function printHelp() {
 环境变量：
   CODEX_HOME  Codex 配置目录，默认使用 ~/.codex
   CLAUDE_CONFIG_DIR  Claude Code 配置目录，默认使用 ~/.claude
+  DSH_HOME  DeepSeek Harness 数据目录，默认使用 ~/.dsh
 
-安装器会检测 PATH 中的 codex 和 claude，至少安装一个可用客户端的插件。
+安装器会检测 PATH 中的 codex、claude 和 dsh；只安装显式选择或检测到的客户端。
 若已配置旧版用户级标题钩子，需使用 --migrate 才会迁移到插件。`);
 }
 
@@ -165,18 +174,51 @@ function commandExists(command) {
 }
 
 function parseOptions(args) {
-  let target = "auto";
+  let target = null;
   let language = null;
   let migrate = false;
   let rules = false;
   let removeRules = false;
+  let dsh = false;
+  let dshExplicit = false;
+  let removeDsh = false;
+  const dshProfiles = [];
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (["--codex", "--claude", "--both"].includes(argument)) {
-      if (target !== "auto") {
+      if (target !== null) {
         throw new Error("--codex、--claude 和 --both 不能重复或组合使用。");
       }
       target = argument.slice(2);
+    } else if (argument === "--all") {
+      if (target !== null || dshExplicit) {
+        throw new Error("--all 不能与 --codex、--claude、--both 或 --dsh 组合使用。");
+      }
+      target = "both";
+      dsh = true;
+      dshExplicit = true;
+    } else if (argument === "--dsh") {
+      if (dshExplicit) {
+        throw new Error("--dsh 不能重复指定。");
+      }
+      dsh = true;
+      dshExplicit = true;
+    } else if (argument === "--dsh-profile") {
+      const value = args[index + 1];
+      if (typeof value !== "string" || value.length === 0 || value.startsWith("-")) {
+        throw new Error("--dsh-profile 需要一个 profile 名称。");
+      }
+      if (dshProfiles.includes(value)) {
+        throw new Error(`--dsh-profile ${value} 不能重复指定。`);
+      }
+      dshProfiles.push(value);
+      dsh = true;
+      index += 1;
+    } else if (argument === "--remove-dsh") {
+      if (removeDsh) {
+        throw new Error("--remove-dsh 不能重复指定。");
+      }
+      removeDsh = true;
     } else if (argument === "--lang") {
       if (language !== null || !["zh", "en"].includes(args[index + 1])) {
         throw new Error("--lang 只能指定一次，取值为 zh 或 en。");
@@ -198,10 +240,16 @@ function parseOptions(args) {
       throw new Error(`不支持的参数：${argument}。使用 --help 查看用法。`);
     }
   }
-  if (removeRules && (language !== null || migrate)) {
-    throw new Error("--remove-rules 只删除规则块，不能与 --lang 或 --migrate 同时使用。");
+  if (removeRules && (language !== null || migrate || dsh || removeDsh || dshProfiles.length > 0)) {
+    throw new Error("--remove-rules 只删除规则块，不能与 --lang、--migrate 或 DSH 参数同时使用。");
   }
-  return { target, language, migrate, rules, removeRules };
+  if (removeDsh && (language !== null || migrate || rules || removeRules || target !== null || dshExplicit)) {
+    throw new Error("--remove-dsh 只删除 DSH 受管块，不能与其它安装参数同时使用（可用 --dsh-profile 指定 profile）。");
+  }
+  if (target === null) {
+    target = dsh ? "none" : "auto";
+  }
+  return { target, language, migrate, rules, removeRules, dsh, dshProfiles, removeDsh };
 }
 
 function requireSource(sourcePath, expectedType, description) {
@@ -870,6 +918,368 @@ function installClaude(sourceRoot, claudeConfigDir, legacyMarketplaceRoot, child
   return "重启 Claude Code 以加载插件";
 }
 
+function dshTimestamp() {
+  const date = new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function writeFileAtomic(file, content) {
+  const temporary = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(temporary, content, { mode: 0o600 });
+  fs.renameSync(temporary, file);
+}
+
+function backupFile(file) {
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+  const backup = `${file}.bak-${dshTimestamp()}`;
+  fs.copyFileSync(file, backup);
+  return backup;
+}
+
+/** 生成 DSH 用户 patch 层的受管块。 */
+function renderDshPatchBlock(entryRelative, language) {
+  const chosen = language === "en" ? "en" : "zh";
+  return [
+    DSH_PATCH_START,
+    "- id: session-title-llm",
+    "  disabled: true",
+    "",
+    "- id: optional-session-title-all-prompts",
+    "  disabled: true",
+    "",
+    "- insert:",
+    "    - id: agent-session-titles",
+    `      name: ${JSON.stringify(entryRelative)}`,
+    "      config:",
+    `        language: ${chosen}`,
+    DSH_PATCH_END,
+    "",
+  ].join("\n");
+}
+
+/** 生成只禁用内置 provider 的受管块；插件已经作为 bundle 安装时使用。 */
+function renderDshDisableBlock() {
+  return [
+    DSH_PATCH_START,
+    "- id: session-title-llm",
+    "  disabled: true",
+    "",
+    "- id: optional-session-title-all-prompts",
+    "  disabled: true",
+    DSH_PATCH_END,
+    "",
+  ].join("\n");
+}
+
+/** profile 是否已经把 dsh-session-titles 作为 bundle/依赖安装。 */
+function dshBundleInstalled(profileDir) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(profileDir, "package.json"), "utf8"));
+    const bundles = manifest.dsh?.profile?.bundles ?? [];
+    const dependencies = manifest.dependencies ?? {};
+    return (
+      bundles.includes(DSH_PLUGIN_NAME) ||
+      Object.prototype.hasOwnProperty.call(dependencies, DSH_PLUGIN_NAME)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** 读取现有受管块里的标题语言。 */
+function readDshLanguage(patchFile) {
+  try {
+    const text = fs.readFileSync(patchFile, "utf8");
+    const start = text.indexOf(DSH_PATCH_START);
+    const end = text.indexOf(DSH_PATCH_END);
+    if (start === -1 || end === -1 || end < start) {
+      return null;
+    }
+    const match = text.slice(start, end).match(/^\s*language:\s*(zh|en)\s*$/m);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 写入或替换 profile 的 DSH 受管块。 */
+function updateDshPatch(patchFile, block) {
+  let original = "[]\n";
+  try {
+    original = fs.readFileSync(patchFile, "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+  }
+  let text = original;
+  const start = text.indexOf(DSH_PATCH_START);
+  const end = text.indexOf(DSH_PATCH_END);
+  if (start !== -1 && end !== -1 && end > start) {
+    let before = text.slice(0, start);
+    if (before !== "" && !before.endsWith("\n")) {
+      before += "\n";
+    }
+    const after = text.slice(end + DSH_PATCH_END.length).replace(/^\n+/, "\n");
+    text = `${before}${block}${after}`;
+  } else {
+    if (/\bid:\s*agent-session-titles\b/.test(text)) {
+      throw new Error(
+        `${patchFile} 已存在 agent-session-titles 行；请先删除手动行或改用受管块。`,
+      );
+    }
+    const lines = text.split(/\r?\n/);
+    const emptyIndex = lines.findIndex((line) => line.trim() === "[]");
+    if (emptyIndex !== -1) {
+      lines.splice(emptyIndex, 1, ...block.replace(/\n$/, "").split("\n"));
+      text = `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
+    } else {
+      const meaningful = lines.filter((line) => line.trim() !== "" && !line.trim().startsWith("#"));
+      if (meaningful.length > 0 && !/^\s*(?:-|\[)/.test(meaningful[0])) {
+        throw new Error(`${patchFile} 不是顶层 YAML 序列；请手动添加受管块。`);
+      }
+      text = `${text.trimEnd()}\n\n${block}`;
+      if (!text.endsWith("\n")) {
+        text += "\n";
+      }
+    }
+  }
+  const backup = backupFile(patchFile);
+  writeFileAtomic(patchFile, text);
+  return { changed: text !== original, backup };
+}
+
+/** 删除 profile 的 DSH 受管块；文件只剩注释时恢复成空序列。 */
+function removeDshPatch(patchFile) {
+  let original;
+  try {
+    original = fs.readFileSync(patchFile, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return { changed: false, backup: null };
+    }
+    throw error;
+  }
+  const start = original.indexOf(DSH_PATCH_START);
+  const end = original.indexOf(DSH_PATCH_END);
+  if (start === -1 || end === -1 || end < start) {
+    return { changed: false, backup: null };
+  }
+  let before = original.slice(0, start);
+  if (before !== "" && !before.endsWith("\n")) {
+    before += "\n";
+  }
+  const after = original.slice(end + DSH_PATCH_END.length).replace(/^\n+/, "\n");
+  let text = `${before}${after}`;
+  const meaningful = text
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "" && !line.trim().startsWith("#"));
+  if (meaningful.length === 0) {
+    const trimmed = text.trimEnd();
+    text = trimmed ? `${trimmed}\n[]\n` : "[]\n";
+  } else if (!text.endsWith("\n")) {
+    text += "\n";
+  }
+  const backup = backupFile(patchFile);
+  writeFileAtomic(patchFile, text);
+  return { changed: true, backup };
+}
+
+/** 列出带 cordis.patch.yml 的 DSH profile。 */
+function listDshProfiles(dshHome) {
+  const root = path.join(dshHome, "profiles");
+  try {
+    return fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          fs.existsSync(path.join(root, entry.name, "cordis.patch.yml")),
+      )
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function resolveDshProfiles(dshHome, requested) {
+  if (requested.length > 0) {
+    for (const name of requested) {
+      if (!fs.existsSync(path.join(dshHome, "profiles", name, "cordis.patch.yml"))) {
+        throw new Error(`DSH profile "${name}" 不存在或缺少 cordis.patch.yml。`);
+      }
+    }
+    return requested;
+  }
+  const existing = listDshProfiles(dshHome);
+  const preferred = ["desktop", "web"].filter((name) => existing.includes(name));
+  if (preferred.length > 0) {
+    return preferred;
+  }
+  if (existing.length > 0) {
+    return existing;
+  }
+  throw new Error(`未找到可用的 DSH profile（${path.join(dshHome, "profiles")}）。`);
+}
+
+function copyDshPlugin(sourceRoot, dshHome) {
+  const source = path.join(sourceRoot, "plugins", DSH_PLUGIN_NAME);
+  const target = path.join(dshHome, "plugins", DSH_PLUGIN_NAME);
+  requireSource(source, "directory", "DSH 插件目录");
+  fs.rmSync(target, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.cpSync(source, target, { recursive: true });
+  return target;
+}
+
+function validateDshProfile(profileName, dshHome) {
+  if (profileName === "desktop" || !commandExists("dsh")) {
+    return { skipped: true };
+  }
+  const result = spawnSync("dsh", ["--profile", profileName, "--dump-config"], {
+    env: { ...process.env, DSH_HOME: dshHome },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+  if (result.status !== 0) {
+    throw new Error(
+      `dsh --profile ${profileName} --dump-config 失败：${output.trim().split("\n").slice(-3).join(" ")}`,
+    );
+  }
+  if (!output.includes("agent-session-titles")) {
+    throw new Error(`DSH profile ${profileName} 未包含 agent-session-titles 行。`);
+  }
+  const pluginRow = output.match(/- id: agent-session-titles[\s\S]{0,400}/);
+  if (!pluginRow || !/(?:file:\/\/|name:\s*dsh-session-titles)/.test(pluginRow[0])) {
+    throw new Error(`DSH profile ${profileName} 的 agent-session-titles 未解析为本地文件或 bundle。`);
+  }
+  if (/disabled:\s*true/.test(pluginRow[0])) {
+    throw new Error(`DSH profile ${profileName} 的 agent-session-titles 被禁用。`);
+  }
+  const titleRow = output.match(/- id: session-title-llm[\s\S]{0,800}/);
+  if (!titleRow || !/disabled:\s*true/.test(titleRow[0])) {
+    throw new Error(`DSH profile ${profileName} 的内置 session-title-llm 未被禁用。`);
+  }
+  if (output.includes("- id: optional-session-title-all-prompts")) {
+    const optionalRow = output.match(/- id: optional-session-title-all-prompts[\s\S]{0,800}/);
+    if (!optionalRow || !/disabled:\s*true/.test(optionalRow[0])) {
+      throw new Error(`DSH profile ${profileName} 的 optional-session-title-all-prompts 未被禁用。`);
+    }
+  }
+  return { skipped: false };
+}
+
+function installDsh(sourceRoot, dshHome, options) {
+  section("DeepSeek Harness");
+  const profiles = resolveDshProfiles(dshHome, options.dshProfiles);
+  const bundleProfiles = new Set(
+    profiles.filter((profile) => dshBundleInstalled(path.join(dshHome, "profiles", profile))),
+  );
+  let pluginTarget;
+  step("同步插件文件", () => {
+    pluginTarget = copyDshPlugin(sourceRoot, dshHome);
+    return { hint: displayPath(pluginTarget) };
+  });
+  const entry = path.join(pluginTarget, "lib", "index.js");
+  step("写入用户 patch", () => {
+    for (const profile of profiles) {
+      const profileDir = path.join(dshHome, "profiles", profile);
+      const patchFile = path.join(profileDir, "cordis.patch.yml");
+      const language = options.language ?? readDshLanguage(patchFile) ?? "zh";
+      const block = bundleProfiles.has(profile)
+        ? renderDshDisableBlock()
+        : renderDshPatchBlock(
+            path.relative(profileDir, entry).split(path.sep).join("/"),
+            language,
+          );
+      const result = updateDshPatch(patchFile, block);
+      if (result.backup) {
+        note(`${profile} 备份：${displayPath(result.backup)}`);
+      }
+    }
+    return { hint: profiles.join("、") };
+  });
+  step("校验配置", () => {
+    const skipped = [];
+    for (const profile of profiles) {
+      if (validateDshProfile(profile, dshHome).skipped) {
+        skipped.push(profile);
+      }
+    }
+    return skipped.length > 0
+      ? { hint: `跳过：${skipped.join("、")}` }
+      : { hint: profiles.join("、") };
+  });
+  return "重启 DeepSeek Harness；桌面端会从 profile 的用户 patch 层加载插件";
+}
+
+function removeDsh(options) {
+  const dshHome = resolveConfigDirectory(
+    process.env.DSH_HOME,
+    path.join(os.homedir(), ".dsh"),
+  );
+  section("DeepSeek Harness");
+  const profiles = resolveDshProfiles(dshHome, options.dshProfiles);
+  const bundleProfiles = profiles.filter((profile) =>
+    dshBundleInstalled(path.join(dshHome, "profiles", profile)),
+  );
+  const directProfiles = profiles.filter((profile) => !bundleProfiles.includes(profile));
+  if (bundleProfiles.length > 0) {
+    note(
+      `检测到 bundle 安装：${bundleProfiles.join("、")}；请先在插件页移除 dsh-session-titles，再运行 --remove-dsh。`,
+    );
+  }
+  step("删除用户 patch", () => {
+    const removed = [];
+    for (const profile of directProfiles) {
+      const patchFile = path.join(dshHome, "profiles", profile, "cordis.patch.yml");
+      if (removeDshPatch(patchFile).changed) {
+        removed.push(profile);
+      }
+    }
+    return {
+      hint:
+        removed.length > 0
+          ? removed.join("、")
+          : bundleProfiles.length > 0
+            ? "bundle 安装，跳过"
+            : "没有受管块",
+    };
+  });
+  const pluginTarget = path.join(dshHome, "plugins", DSH_PLUGIN_NAME);
+  const remaining = listDshProfiles(dshHome).filter((profile) => {
+    try {
+      return fs
+        .readFileSync(path.join(dshHome, "profiles", profile, "cordis.patch.yml"), "utf8")
+        .includes(DSH_PATCH_START);
+    } catch {
+      return true;
+    }
+  });
+  if (remaining.length === 0) {
+    step("删除插件副本", () => {
+      if (!fs.existsSync(pluginTarget)) {
+        return { hint: "不存在" };
+      }
+      fs.rmSync(pluginTarget, { recursive: true, force: true });
+      return { hint: displayPath(pluginTarget) };
+    });
+  } else {
+    note(`仍有 profile 使用插件：${remaining.join("、")}；保留 ${displayPath(pluginTarget)}`);
+  }
+  console.log(
+    `\n  ${green(bold(bundleProfiles.length > 0 ? "DSH 清理完成（bundle 需在插件页移除）" : "DSH 受管块已删除"))}`,
+  );
+  return bundleProfiles.length > 0
+    ? "请先在插件页移除 dsh-session-titles，再重启 DeepSeek Harness"
+    : "重启 DeepSeek Harness 以恢复内置标题 provider";
+}
+
 function readVersion(sourceRoot) {
   try {
     return JSON.parse(fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8")).version;
@@ -877,7 +1287,6 @@ function readVersion(sourceRoot) {
     return null;
   }
 }
-
 function printBanner(sourceRoot, options) {
   const version = readVersion(sourceRoot);
   const language = { zh: "中文", en: "English" }[options.language];
@@ -895,8 +1304,16 @@ function install(options) {
 
   const hasCodex = commandExists("codex");
   const hasClaude = commandExists("claude");
-  const installCodexClient = target === "auto" ? hasCodex : target !== "claude";
-  const installClaudeClient = target === "auto" ? hasClaude : target !== "codex";
+  const dshHome = resolveConfigDirectory(
+    process.env.DSH_HOME,
+    path.join(os.homedir(), ".dsh"),
+  );
+  const hasDsh = commandExists("dsh") || fs.existsSync(path.join(dshHome, "profiles"));
+  const installCodexClient =
+    target === "auto" ? hasCodex : target === "codex" || target === "both";
+  const installClaudeClient =
+    target === "auto" ? hasClaude : target === "claude" || target === "both";
+  const installDshClient = Boolean(options.dsh);
   const missingClients = [];
   if (installCodexClient && !hasCodex) {
     missingClients.push("codex");
@@ -904,12 +1321,15 @@ function install(options) {
   if (installClaudeClient && !hasClaude) {
     missingClients.push("claude");
   }
+  if (installDshClient && !hasDsh) {
+    missingClients.push("dsh");
+  }
   if (missingClients.length > 0) {
     throw new Error(
       `所选安装目标在 PATH 中缺少命令：${missingClients.join("、")}。未作任何修改。`,
     );
   }
-  if (target === "auto" && !hasCodex && !hasClaude) {
+  if (target === "auto" && !hasCodex && !hasClaude && !installDshClient) {
     throw new Error("PATH 中未检测到 codex 或 claude，至少需要安装其中一个客户端。");
   }
 
@@ -927,6 +1347,7 @@ function install(options) {
     ...process.env,
     CODEX_HOME: codexHome,
     CLAUDE_CONFIG_DIR: claudeConfigDir,
+    DSH_HOME: dshHome,
   };
   const failures = [];
   const nextSteps = [];
@@ -961,6 +1382,14 @@ function install(options) {
     printStepLine(dim("–"), dim("跳过：PATH 中未检测到 claude"));
   }
 
+  if (installDshClient) {
+    try {
+      nextSteps.push(installDsh(sourceRoot, dshHome, options));
+    } catch (error) {
+      failures.push(`DeepSeek Harness：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   if (failures.length > 0) {
     throw new Error(`安装未全部完成：\n- ${failures.join("\n- ")}`);
   }
@@ -980,6 +1409,10 @@ function main() {
   const options = parseOptions(args);
   if (options.removeRules) {
     removeGlobalRules(options);
+    return;
+  }
+  if (options.removeDsh) {
+    removeDsh(options);
     return;
   }
   install(options);
@@ -1002,6 +1435,13 @@ module.exports = {
   parseOptions,
   renderRulesBlock,
   updateRulesFile,
+  renderDshPatchBlock,
+  renderDshDisableBlock,
+  dshBundleInstalled,
+  updateDshPatch,
+  removeDshPatch,
+  listDshProfiles,
+  resolveDshProfiles,
   isLegacyInstantTitleHook,
   removeLegacyClaudeMarketplace,
   isStandaloneLegacyCommand,

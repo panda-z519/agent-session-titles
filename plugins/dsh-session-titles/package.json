@@ -1,0 +1,27 @@
+{
+  "name": "dsh-session-titles",
+  "version": "0.7.0",
+  "description": "三段式 DSH 会话标题：状态｜会话摘要｜当前进展",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dshTarget": "0.2.1-rc.3",
+  "license": "MIT"
+}

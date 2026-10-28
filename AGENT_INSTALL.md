@@ -6,9 +6,17 @@
 
 > 请安装 https://github.com/panda-z519/agent-session-titles 的会话标题插件。目标客户端是 **Codex 和 Claude Code**，标题语言是 **中文**。先检查 `codex`、`claude`、Node.js 20+ 和 Python 3.11+ 是否可用，再运行 `npx --yes github:panda-z519/agent-session-titles --both --lang zh --migrate`。如果只需 Codex，把 `--both` 改成 `--codex`；只需 Claude Code，改成 `--claude`。`--migrate` 会备份配置并只移除旧标题钩子的注册条目。插件钩子会自动注入标题规则，不要另外往全局 `AGENTS.md`、`CLAUDE.md` 手写规则；安装器输出中若提示这两个文件有疑似冲突的标题规则行，把行号和内容报告给我，由我决定是否删除，不要自行修改。安装后检查输出、语言配置与旧钩子迁移结果；失败时给出具体原因和已完成的步骤。提醒我重启客户端，并在 Codex 要求时让我亲自检查并信任新钩子。不要把隔离环境通过当成真实桌面端生效的证据。
 
+## DeepSeek Harness 指令
+
+> 请安装 https://github.com/panda-z519/agent-session-titles 的 DeepSeek Harness 会话标题插件，标题语言是 **中文**。先检查 `dsh` 命令和 `~/.dsh/profiles` 是否存在，再运行 `npx --yes github:panda-z519/agent-session-titles --dsh --lang zh`。安装器会把 `dsh-session-titles` 复制到 `~/.dsh/plugins/`，并在目标 profile 的 `cordis.patch.yml` 用户层写入受管块：禁用内置 `session-title-llm` 和 `optional-session-title-all-prompts`，用相对路径插入插件。不要同时用 bundle 安装同一个插件。安装后检查受管块、备份文件和 `dsh --profile web --dump-config` 输出；桌面端无法用 CLI dump，报告跳过校验即可。提醒我重启 DeepSeek Harness，并新建本地会话说一条具体需求，确认侧边栏出现三段式标题、Agent 进入下一阶段后标题会更新。卸载用 `--remove-dsh`，不要只关闭插件行。
+
 ## English instructions
 
 > Install the session title plugin from https://github.com/panda-z519/agent-session-titles for **Codex and Claude Code**, with **English** titles. Check that `codex`, `claude`, Node.js 20+, and Python 3.11+ are available. Run `npx --yes github:panda-z519/agent-session-titles --both --lang en --migrate`. For Codex only, replace `--both` with `--codex`; for Claude Code only, use `--claude`. The `--migrate` option backs up settings and removes only legacy session title hook registrations. The plugin hooks inject the title rules automatically, so do not add handwritten rules to global `AGENTS.md` or `CLAUDE.md`. If the installer reports possibly conflicting title-rule lines in those files, report the line numbers and content to me and let me decide whether to remove them; do not edit them yourself. Check the command output, saved language selection, and migration result. If installation fails, report the exact reason and what completed. Tell me to restart the clients and let me review and trust Codex hooks if the app asks. Do not claim that an isolated test proves the desktop title has changed.
+
+## DeepSeek Harness instructions
+
+> Install the DeepSeek Harness session title plugin from https://github.com/panda-z519/agent-session-titles with **English** titles. Check that the `dsh` command and `~/.dsh/profiles` exist, then run `npx --yes github:panda-z519/agent-session-titles --dsh --lang en`. The installer copies `dsh-session-titles` to `~/.dsh/plugins/` and writes a managed block into each target profile's `cordis.patch.yml` user layer: disable the built-in `session-title-llm` and `optional-session-title-all-prompts`, and insert the plugin by relative path. Do not also install the same plugin as a bundle. After installation, check the managed block, backups, and the `dsh --profile web --dump-config` output; the desktop profile cannot be dumped through the CLI, so report it as skipped. Tell me to restart DeepSeek Harness and open a new local session with a concrete request; confirm the sidebar shows a three-part title and that it updates when the agent moves to the next phase. Uninstall with `--remove-dsh`, not by disabling only the plugin row.
 
 ## 语言与目标 / Language and target
 
@@ -17,6 +25,10 @@
 | `--codex` | 仅安装 Codex / Codex only |
 | `--claude` | 仅安装 Claude Code / Claude Code only |
 | `--both` | 同时安装两个客户端 / both clients |
+| `--dsh` | 安装 DeepSeek Harness / install DeepSeek Harness |
+| `--dsh-profile <name>` | 指定 DSH profile，可重复 / target a DSH profile (repeatable) |
+| `--all` | 三个客户端都安装 / all three clients |
+| `--remove-dsh` | 只删除 DSH 受管块和插件副本 / remove only the DSH managed block and plugin copy |
 | `--lang zh` | 中文标题 / Chinese titles |
 | `--lang en` | 英文标题 / English titles |
 | `--migrate` | 备份并迁移旧标题钩子 / back up and migrate legacy title hooks |

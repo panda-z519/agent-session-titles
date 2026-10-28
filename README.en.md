@@ -4,7 +4,7 @@
 
 [![LINUX DO](https://img.shields.io/badge/LINUX_DO-community-1a1a1a)](https://linux.do)
 
-Automatically maintain three-part titles for local **Codex** and **Claude Code** sessions:
+Automatically maintain three-part titles for local **Codex**, **Claude Code**, and **DeepSeek Harness** sessions:
 
 ```text
 Status | Initial request | Current progress
@@ -15,7 +15,7 @@ Building | Session titles | Add bilingual support
 
 Codex CLI shown above (Chinese titles): after each turn, the session title in the window title and the bottom status line refreshes immediately.
 
-The initial request stays stable. Status and progress change at meaningful phase transitions. If you manually edit one segment, the plugin preserves that segment while continuing to update the others. Manually chosen status words do not have to match the automatic status list. Titles contain only these three parts: worktree and project-less sessions get no extra prefix or directory name. A title whose source or three-part structure cannot be confirmed is preserved as a whole; a name the Claude Code desktop app generates before the first plugin title is confirmed is not treated as a manual edit.
+The initial request stays stable. For DeepSeek Harness, the middle part is a short summary of the whole session, not just the initial request. Status and progress change at meaningful phase transitions. If you manually edit one segment, the plugin preserves that segment while continuing to update the others. Manually chosen status words do not have to match the automatic status list. Titles contain only these three parts: worktree and project-less sessions get no extra prefix or directory name. A title whose source or three-part structure cannot be confirmed is preserved as a whole; a name the Claude Code desktop app generates before the first plugin title is confirmed is not treated as a manual edit.
 
 ## Install with an Agent
 
@@ -23,7 +23,7 @@ Send the [English Agent installation instructions](AGENT_INSTALL.md#english-inst
 
 ## Install from your terminal
 
-Requires macOS or Linux, Node.js 20+, Python 3.11+, and the client command you want to use (`codex` or `claude`). Choose a target:
+Requires macOS or Linux, Node.js 20+, Python 3.11+, and the client command you want to use (`codex`, `claude`, or `dsh`). Choose a target:
 
 ```bash
 # Auto-detect installed clients; install both when both are available.
@@ -37,6 +37,9 @@ npx --yes github:panda-z519/agent-session-titles --claude
 
 # Require both clients.
 npx --yes github:panda-z519/agent-session-titles --both
+
+# DeepSeek Harness only.
+npx --yes github:panda-z519/agent-session-titles --dsh --lang en
 ```
 
 New installations default to Chinese. Select English with `--lang en`, or switch back with `--lang zh`. Rerunning the installer without `--lang` keeps the saved choice:
@@ -62,14 +65,46 @@ npx --yes github:panda-z519/agent-session-titles --remove-rules
 
 The installer copies plugin files to a stable directory under the user's Codex configuration directory and invokes each client's plugin commands. It has no npm `postinstall` script. Restart the affected client after installation. Codex will ask you to [review and trust non-managed hooks](https://learn.chatgpt.com/docs/hooks), including new hook definitions after an update.
 
+### DeepSeek Harness
+
+Requires Node.js 20+ and either the `dsh` command or an existing `~/.dsh`. Install only the DSH plugin:
+
+```bash
+npx --yes github:panda-z519/agent-session-titles --dsh --lang en
+```
+
+The installer copies `dsh-session-titles` to `~/.dsh/plugins/`, then writes a managed block into each
+target profile's `cordis.patch.yml` user layer: it disables the built-in `session-title-llm` and
+`optional-session-title-all-prompts` providers and inserts the plugin by relative path. The desktop
+`desktop` profile is owned by the Electron app and its CLI refuses management; this path does not use
+`dsh plugin` and does not edit the profile's `package.json`. Restart DeepSeek Harness afterwards.
+
+If the plugin is already installed as a bundle from the plugin page, the installer detects it and writes
+only the disable rows; remove the bundle in the plugin page before running `--remove-dsh`.
+
+- Target a profile with `--dsh-profile web` (repeatable); install all three clients with `--all`.
+- Uninstall with `--remove-dsh`; it removes the managed block and plugin copy but keeps existing titles.
+- DSH stores titles in the host's `sessionTitle` service as `session/title` events. The plugin adds a
+  `set_session_title` tool; the Agent updates it after understanding the request and at phase changes.
+- The middle part is a 2–8 word summary of the whole session, not just the first request; the Agent may
+  correct it until the user edits that segment manually. Truncated or path-like middles left by older
+  versions are corrected on the next message.
+- A manual rename locks the edited segments; the next user message or tool call restores the others.
+- Status and progress still depend on the Agent calling `set_session_title`; without it the title stays at
+  `Chatting | … | Starting`.
+- The default title limit is 80 bytes; long titles trim current progress first, then the session summary.
+
+See the [DSH design document](docs/dsh-session-titles.md) for the mechanism, boundaries, and verification.
+
 ## What the installer changes
 
 | Client | Configuration |
 | --- | --- |
 | Codex | Registers `codex-session-titles`, grants narrowly scoped write access to `~/.codex/session-titles/`, checks the local SQLite state schema, and makes a consistent database backup before configuration changes. |
 | Claude Code | Registers `claude-session-titles` and adds `Edit(~/.cc-session-titles/**)` to `~/.claude/settings.json`, backing up existing settings before editing them. |
+| DeepSeek Harness | Copies `dsh-session-titles` to `~/.dsh/plugins/`, writes a managed block into each target profile's `cordis.patch.yml` user layer that disables the built-in title providers and inserts the plugin by relative path (or only disables them when the plugin is already a bundle), and backs up the file first. |
 
-`CODEX_HOME` and `CLAUDE_CONFIG_DIR` select non-default client configuration directories.
+`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and `DSH_HOME` select non-default configuration directories.
 
 ## Verify the behavior
 
@@ -77,6 +112,7 @@ The installer copies plugin files to a stable directory under the user's Codex c
 2. Edit one title segment manually and move the work to another phase. Your edited segment should remain intact while unlocked segments continue to update. An unparseable custom title should remain untouched; renaming it back to a valid three-part title resumes automatic updates with the initial request locked.
 3. In Codex, the plugin tries to apply a title after the tool call that writes its title file, even before Codex has named the session; if the name Codex generates after the first turn overwrites the plugin title, it is restored once on the next prompt. `Stop` and the next prompt provide fallback opportunities. Inspect `~/.codex/session-titles/<session-id>.state.json` for `phase`, `last_result`, and segment locks. When the Codex CLI uses the background app-server daemon, the plugin calls `thread/name/set` through its control socket, so an open CLI window refreshes its status-line title immediately. If the daemon is unavailable (for example with `--no-daemon`), the plugin falls back to writing SQLite directly, and an open window shows the new title only after it is reopened or after `/rename`. A database update alone does not prove the desktop sidebar refreshed immediately.
 4. In Claude Code, the first `UserPromptSubmit` can provide a provisional initial title. In the **desktop app**, a `PostToolUse` hook renames the session **immediately** after the Agent writes the title file. In the **CLI**, where that desktop tool does not exist, progress applies on a subsequent `UserPromptSubmit` (the `PostToolUse` hook reports a non-blocking error), subject to [Claude's supported hook output](https://code.claude.com/docs/en/hooks). Inspect `~/.cc-session-titles/<session-id>.txt` and the session state file when troubleshooting.
+5. In DeepSeek Harness, restart the app and start a new local session. The sidebar should show a three-part title, and it should update when the Agent moves to the next phase. Inspect the session log for `session/title` events; `source.provider` should be `agent-session-titles`. After a manual rename, the next message should keep the edited segment and restore the others. A free-form title is preserved as a whole; rewriting it as three parts resumes updates.
 
 Historical Codex sessions re-enter title handling after a new user message. Sessions without a reliable plugin baseline may remain protected. The [Chinese usage guide](使用说明.md) has additional manual installation and troubleshooting details.
 
@@ -87,9 +123,10 @@ Rerun the appropriate `npx` command to update, then restart the client. Plugin n
 ```bash
 codex plugin remove codex-session-titles@agent-session-titles
 claude plugin uninstall claude-session-titles@agent-session-titles
+npx --yes github:panda-z519/agent-session-titles --remove-dsh
 ```
 
-Run only the command for the client you installed. You can remove the write-access configuration separately. Existing session data and backups are kept.
+Run only the command for the client you installed. You can remove the write-access configuration separately. Existing session data and backups are kept. `--remove-dsh` removes the managed block and the plugin copy but keeps existing session titles; do not merely disable the plugin row, because the built-in title provider remains disabled by the user patch.
 
 ## Limits
 
@@ -97,6 +134,9 @@ Run only the command for the client you installed. You can remove the write-acce
 - In the Claude Code CLI, an Agent-written progress change waits for the next `UserPromptSubmit`. Immediate renaming relies on the desktop app's built-in `ccd_session_mgmt` tool.
 - Immediate renaming applies the title file as written; a locked part that gets overwritten is restored on the next prompt. It does not work with a custom `CC_TITLE_DIR`, because the hook condition matches `~/.cc-session-titles/`.
 - A difference from the last title applied by the plugin proves an **external edit**, not who made it. Before a baseline exists, the plugin cannot guarantee that it can identify prior manual edits.
+- DeepSeek Harness allows only one session-title provider. The installer disables the built-in providers in the profile's user patch; if another third-party title plugin registers first, this plugin degrades to inactive and logs a warning.
+- DSH titles default to an 80-byte limit. Long titles trim current progress first, then the session summary; raise both the `session-title` service limit and the plugin config if you need longer titles.
+- The DSH desktop `desktop` profile is owned by the Electron app; the CLI cannot `--dump-config` or run `dsh plugin` against it. The installer writes only the user patch layer and skips desktop validation; restart the app to load the plugin.
 - Lifecycle-hook plugins are intended for local desktop installation and [cannot be submitted with hooks to OpenAI's public plugin directory](https://developers.openai.com/plugins/build/plugins).
 
 ## Community

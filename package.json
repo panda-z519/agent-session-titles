@@ -1,7 +1,7 @@
 {
   "name": "agent-session-titles",
-  "version": "0.6.3",
-  "description": "安装支持中英文的 Codex 与 Claude Code 本地会话标题插件",
+  "version": "0.7.0",
+  "description": "安装支持中英文的 Codex、Claude Code 与 DeepSeek Harness 本地会话标题插件",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,6 +16,7 @@
     ".agents/plugins/marketplace.json",
     "bin/",
     "claude-marketplace/",
+    "docs/",
     "plugins/",
     "scripts/",
     "AGENT_INSTALL.md",
@@ -33,5 +34,5 @@
     "node": ">=20"
   },
   "os": ["darwin", "linux"],
-  "keywords": ["codex", "claude-code", "plugin", "session-title", "hooks"]
+  "keywords": ["codex", "claude-code", "deepseek-harness", "dsh", "dsh-plugin", "plugin", "session-title", "hooks"]
 }

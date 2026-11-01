@@ -75,12 +75,37 @@ npx --yes github:panda-z519/agent-session-titles --dsh --lang en
 
 The installer copies `dsh-session-titles` to `~/.dsh/plugins/`, then writes a managed block into each
 target profile's `cordis.patch.yml` user layer: it disables the built-in `session-title-llm` and
-`optional-session-title-all-prompts` providers and inserts the plugin by relative path. The desktop
-`desktop` profile is owned by the Electron app and its CLI refuses management; this path does not use
-`dsh plugin` and does not edit the profile's `package.json`. Restart DeepSeek Harness afterwards.
+`optional-session-title-all-prompts` providers and inserts the plugin by relative path. This path does
+not use `dsh plugin` and does not edit the profile's `package.json`. The desktop `desktop` profile is
+owned by the Electron app and the CLI refuses `--dump-config` for it; `dsh plugin`'s pnpm passthrough
+still works, as described below. Restart DeepSeek Harness afterwards.
 
 If the plugin is already installed as a bundle from the plugin page, the installer detects it and writes
 only the disable rows; remove the bundle in the plugin page before running `--remove-dsh`.
+
+#### Install it as a bundle (so it shows up in the plugin page)
+
+The same plugin ships a `dsh.bundle.patch`, so it can also be installed as a profile bundle. It then
+appears under **Plugins → Installed plugins**, where you can toggle its row, edit `language` /
+`maxTitleBytes`, and uninstall it from the page. The managed-block path never shows up there, because it
+is not part of the profile's dependency record. Use **one path or the other**, never both:
+
+1. Delete the managed block the installer wrote (the `session-title-llm`,
+   `optional-session-title-all-prompts`, and `insert: agent-session-titles` entries in
+   `cordis.patch.yml`), otherwise the `agent-session-titles` row is inserted twice;
+2. In the plugin page use **Add plugin → Install third-party plugin** with the local directory
+   `~/.dsh/plugins/dsh-session-titles`; the equivalent command is
+   `dsh plugin --profile <profile> add "link:$HOME/.dsh/plugins/dsh-session-titles"`;
+3. Make sure `dsh-session-titles` is at the **end** of `dsh.profile.bundles` in the profile's
+   `package.json` — its patch must apply last so it can override the provider that the experimental
+   session-titles bundle re-inserts. The plugin page writes this for you; add it manually when you
+   install through pnpm only;
+4. Restart DeepSeek Harness.
+
+Verified on DSH `0.2.1-rc.5` with the `desktop` and `web` profiles: the composed config disables both
+`session-title-llm` and `optional-session-title-all-prompts` (`disabled: true`) and contains exactly one
+`agent-session-titles` row. The `web` profile has no experimental session-titles bundle, so the loader
+prints an `entry "optional-session-title-all-prompts" not found` note at boot; it is harmless.
 
 - Target a profile with `--dsh-profile web` (repeatable); install all three clients with `--all`.
 - Uninstall with `--remove-dsh`; it removes the managed block and plugin copy but keeps existing titles.
@@ -102,7 +127,7 @@ See the [DSH design document](docs/dsh-session-titles.md) for the mechanism, bou
 | --- | --- |
 | Codex | Registers `codex-session-titles`, grants narrowly scoped write access to `~/.codex/session-titles/`, checks the local SQLite state schema, and makes a consistent database backup before configuration changes. |
 | Claude Code | Registers `claude-session-titles` and adds `Edit(~/.cc-session-titles/**)` to `~/.claude/settings.json`, backing up existing settings before editing them. |
-| DeepSeek Harness | Copies `dsh-session-titles` to `~/.dsh/plugins/`, writes a managed block into each target profile's `cordis.patch.yml` user layer that disables the built-in title providers and inserts the plugin by relative path (or only disables them when the plugin is already a bundle), and backs up the file first. |
+| DeepSeek Harness | Copies `dsh-session-titles` to `~/.dsh/plugins/`, writes a managed block into each target profile's `cordis.patch.yml` user layer that disables the built-in title providers and inserts the plugin by relative path (or only disables them when the plugin is already a bundle), and backs up the file first. To make the plugin visible in the plugin page, install it as a bundle instead (`dsh plugin … add link:…` plus `dsh.profile.bundles`), which requires deleting the managed block first. |
 
 `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and `DSH_HOME` select non-default configuration directories.
 
@@ -112,7 +137,7 @@ See the [DSH design document](docs/dsh-session-titles.md) for the mechanism, bou
 2. Edit one title segment manually and move the work to another phase. Your edited segment should remain intact while unlocked segments continue to update. An unparseable custom title should remain untouched; renaming it back to a valid three-part title resumes automatic updates with the initial request locked.
 3. In Codex, the plugin tries to apply a title after the tool call that writes its title file, even before Codex has named the session; if the name Codex generates after the first turn overwrites the plugin title, it is restored once on the next prompt. `Stop` and the next prompt provide fallback opportunities. Inspect `~/.codex/session-titles/<session-id>.state.json` for `phase`, `last_result`, and segment locks. When the Codex CLI uses the background app-server daemon, the plugin calls `thread/name/set` through its control socket, so an open CLI window refreshes its status-line title immediately. If the daemon is unavailable (for example with `--no-daemon`), the plugin falls back to writing SQLite directly, and an open window shows the new title only after it is reopened or after `/rename`. A database update alone does not prove the desktop sidebar refreshed immediately.
 4. In Claude Code, the first `UserPromptSubmit` can provide a provisional initial title. In the **desktop app**, a `PostToolUse` hook renames the session **immediately** after the Agent writes the title file. In the **CLI**, where that desktop tool does not exist, progress applies on a subsequent `UserPromptSubmit` (the `PostToolUse` hook reports a non-blocking error), subject to [Claude's supported hook output](https://code.claude.com/docs/en/hooks). Inspect `~/.cc-session-titles/<session-id>.txt` and the session state file when troubleshooting.
-5. In DeepSeek Harness, restart the app and start a new local session. The sidebar should show a three-part title, and it should update when the Agent moves to the next phase. Inspect the session log for `session/title` events; `source.provider` should be `agent-session-titles`. After a manual rename, the next message should keep the edited segment and restore the others. A free-form title is preserved as a whole; rewriting it as three parts resumes updates.
+5. In DeepSeek Harness, restart the app and start a new local session. The sidebar should show a three-part title, and it should update when the Agent moves to the next phase. Inspect the session log for `session/title` events; `source.provider` should be `agent-session-titles`. After a manual rename, the next message should keep the edited segment and restore the others. A free-form title is preserved as a whole; rewriting it as three parts resumes updates. With the bundle install, **Plugins → Installed plugins** should also list a “Session titles” card where you toggle the row, edit `language` / `maxTitleBytes`, and uninstall.
 
 Historical Codex sessions re-enter title handling after a new user message. Sessions without a reliable plugin baseline may remain protected. The [Chinese usage guide](使用说明.md) has additional manual installation and troubleshooting details.
 
@@ -136,7 +161,7 @@ Run only the command for the client you installed. You can remove the write-acce
 - A difference from the last title applied by the plugin proves an **external edit**, not who made it. Before a baseline exists, the plugin cannot guarantee that it can identify prior manual edits.
 - DeepSeek Harness allows only one session-title provider. The installer disables the built-in providers in the profile's user patch; if another third-party title plugin registers first, this plugin degrades to inactive and logs a warning.
 - DSH titles default to an 80-byte limit. Long titles trim current progress first, then the session summary; raise both the `session-title` service limit and the plugin config if you need longer titles.
-- The DSH desktop `desktop` profile is owned by the Electron app; the CLI cannot `--dump-config` or run `dsh plugin` against it. The installer writes only the user patch layer and skips desktop validation; restart the app to load the plugin.
+- The DSH desktop `desktop` profile is owned by the Electron app; only `--dump-config` is refused for it, while `dsh plugin` still forwards pnpm. The installer writes only the user patch layer and skips desktop validation; restart the app to load the plugin. To inspect the composed desktop tree, copy the profile into a temporary `DSH_HOME` under another name and run `--dump-config` there.
 - Lifecycle-hook plugins are intended for local desktop installation and [cannot be submitted with hooks to OpenAI's public plugin directory](https://developers.openai.com/plugins/build/plugins).
 
 ## Community

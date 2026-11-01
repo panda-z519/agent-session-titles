@@ -5,19 +5,24 @@
 > `set_session_title` 工具让 Agent 在阶段变化时立即提交三段式标题。标题最终仍写入 DSH 自己的
 > `session/title` 事件，UI、持久化、恢复、fork 全部复用 DSH 机制。
 >
-> 安装侧不要依赖 `dsh plugin` 或 bundle 选择：桌面端的 `desktop` profile 由 Electron 独占，
-> CLI 直接拒绝管理；provider 又只能注册一个，bundle 的 patch 顺序并不可靠。推荐把插件复制到
+> 安装侧不要把 `dsh plugin` 或 bundle 当成唯一路径：桌面端的 `desktop` profile 由 Electron
+> 独占，CLI 拒绝对它执行 `--dump-config`（`dsh plugin` 的 pnpm 转发仍可用）；provider 又只能
+> 注册一个，bundle 的 patch 顺序并不可靠。**安装器默认**把插件复制到
 > `~/.dsh/plugins/dsh-session-titles/`，在目标 profile 的 **用户 patch 层**
 > `cordis.patch.yml` 里用一个受管块插入相对路径插件，并禁用内置标题 provider。用户 patch 层
 > 永远最后应用，能同时解决“provider 唯一”和“桌面端不能跑 CLI”两个问题。
+>
+> 想让插件出现在插件页（可开关、可配、可卸载）时，改用 **bundle 安装**：删掉受管块，把插件
+> 作为 `link:` 依赖装进 profile，并把 `dsh-session-titles` 放 `dsh.profile.bundles` 末尾。
+> 两种方式不能并用，详见 §7.5 与 §11.4。
 
 > **状态：v0.7.0 已按本方案实现。** 插件在 `plugins/dsh-session-titles/`，安装器支持
 > `--dsh` / `--dsh-profile` / `--all` / `--remove-dsh`，测试见 `tests/dsh-*.test.cjs`。
 > 已在临时 `$DSH_HOME` 中完成安装、`--dump-config`、实际 boot 与注册诊断；真实桌面端需重启后
 > 由用户确认侧边栏行为。
 
-本文基于本机实测的 **DSH 0.2.1-rc.3**（桌面端）与 `dsh` CLI 0.2.1-rc.2 编写；关键结论都在
-第 1 节给出证据。
+本文基于本机实测的 **DSH 0.2.1-rc.3**（桌面端）与 `dsh` CLI 0.2.1-rc.2 编写；bundle 安装路径
+在 **0.2.1-rc.5** 上复测（见 §11.4）。关键结论都在第 1 节给出证据。
 
 ## 关键决策
 
@@ -26,7 +31,7 @@
 | 集成方式 | Host 插件，不做生命周期钩子 | DSH 没有 Codex/Claude 式钩子；有 `ctx.sessionTitle` |
 | 标题生成 | Agent 工具 + 确定性 provider | 回合内即时更新，零额外 LLM 调用 |
 | 段锁存储 | 从 `session/title` 事件推导 | fork/resume/重启都能重建，无旁路状态 |
-| 安装方式 | 用户 patch 层 + 相对路径插件 | 绕开桌面端 CLI 独占和 bundle 顺序问题 |
+| 安装方式 | 安装器用用户 patch 层 + 相对路径插件；可选 bundle 安装（插件页可见） | 前者绕开桌面端 CLI 限制和 bundle 顺序问题，后者换来插件页可管理 |
 | 长度预算 | 默认 80 字节，按段裁剪 | 与 DSH 默认 `maxTitleBytes` 对齐 |
 | 内置 provider | 用户 patch 层禁用 | 服务只允许一个 provider |
 
@@ -327,26 +332,30 @@ DSH 没有让模型直接调用 `sessionTitle.rename` 的通用工具；`rename`
 1. **用户 patch 层最后应用**，所以禁用内置 provider 不受 bundle 顺序影响。
 2. **`name` 用相对路径**，loader 会解析成 `file:///.../lib/index.js` 并直接 import，不需要
    pnpm、不需要 `dsh.profile.bundles`、不需要动 profile 的 `package.json`。
-3. **`desktop` profile 也能用**：只改用户 patch 文件，不运行 `dsh plugin`，绕开 Electron 独占。
+3. **`desktop` profile 也能用**：只改用户 patch 文件，不运行 `dsh plugin`，绕开 Electron 独占
+   （实测只有 `--dump-config` 被拒绝，`dsh plugin` 的 pnpm 转发是通的）。
 
 `optional-session-title-all-prompts` 在未启用实验性 bundle 的 profile 里不存在，loader 会打印
 `patch: entry "..." not found` 并跳过；这是无害警告，安装器的校验应容忍它。
 
-### 4.2 为什么不用 bundle 作为安装主路径
+### 4.2 为什么安装器默认不用 bundle
 
-bundle 适合发布到插件市场，但作为“安装器自动安装”有三个问题：
+bundle 适合发布到插件市场，但作为“安装器自动安装”的默认路径有三个问题：
 
-- `dsh plugin --profile desktop` 被 CLI 拒绝；
+- `dsh plugin` 在桌面端比 CLI 路径更受限（`--dump-config` 被拒绝，pnpm 转发可用但会改
+  `package.json` 和 lockfile，安装器不想动这些）；
 - bundle 的 patch 只能按 `dsh.profile.bundles` 顺序应用，而用户 bundle 和官方可选 bundle 的先后
   并不稳定；如果实验性 all-prompts bundle 排在后面，它会重新插入 provider；
 - 禁用另一个 bundle 的 row 属于“跨 bundle 覆盖”，放在用户 patch 层才是语义正确的位置。
 
-所以：
+而 bundle 有一个安装器路径给不了的好处：**它出现在插件页**。插件页按 profile 的依赖记录
+（`dependencies` + `dsh.profile.bundles`）枚举已安装组合包，patch 层里的外来行不在其中，所以受管
+块安装永远看不到卡片。因此：
 
-- **安装器主路径**：用户 patch 层 + 相对路径插件（本文推荐）。
-- **可选发布路径**：同时把插件打成 bundle（`dsh.bundle.patch`），供 DSH 插件页/市场安装；bundle
-  自己的 patch 可以禁用默认 `session-title-llm`，但实验性 provider 仍需用户在插件页关掉，或由
-  安装器写用户 patch 块。
+- **安装器主路径**：用户 patch 层 + 相对路径插件（默认，最省事）。
+- **可选安装路径**：同一份插件打成 bundle（`dsh.bundle.patch`），装成 profile 的组合包，换来
+  插件页的开关/配置/卸载；代价是要删受管块、加依赖、把包名放到 `dsh.profile.bundles` 末尾，
+  并且两条路径**不能同时用**。步骤与实测见 §7.5、§11.4。
 
 ### 4.3 插件入口
 
@@ -810,7 +819,18 @@ npx --yes github:panda-z519/agent-session-titles --dsh --lang zh
 
 如果应用正在运行，安装器提示先退出或重启；不要在应用写 patch 的同时并发写入。
 
-### 7.5 可选：bundle 发布路径
+`desktop` profile 的 CLI 限制只针对 `--dump-config`（“profile is managed exclusively by the
+Electron application”）；`dsh plugin --profile desktop <pnpm args>` 是通行的，所以 bundle 安装能在
+桌面端 profile 上做。要只读地检查 desktop 的组合结果，把 profile 目录复制到临时 `DSH_HOME`
+下换个名字再 dump：
+
+```bash
+# 先把 ~/.dsh/profiles/desktop 复制成 /tmp/dsh-verify/profiles/desktop-verify，
+# 并把 ~/.dsh/plugins 复制到 /tmp/dsh-verify/plugins（保持相对软链可解析）
+DSH_HOME=/tmp/dsh-verify sh "$DSH" --profile desktop-verify --dump-config
+```
+
+### 7.5 可选：bundle 安装路径（插件页可见）
 
 同一份 `plugins/dsh-session-titles/` 可以带：
 
@@ -841,9 +861,20 @@ bundle 的 `cordis.patch.yml`：
         language: zh
 ```
 
-但如前所述，bundle 的禁用是否生效取决于 bundle 顺序；Plugin Manager 用户如果发现标题没接管，
-在插件页把 `optional-session-title-all-prompts` 关掉即可。安装器不走这条路。**不要同时使用安装器
-受管块和 bundle 安装**，否则同一个 `agent-session-titles` 行会被插入两次。
+安装步骤（每个 profile 各做一次）：
+
+1. 删掉安装器写入的受管块，否则 `agent-session-titles` 行会被插入两次；
+2. `dsh plugin --profile <profile> add "link:$HOME/.dsh/plugins/dsh-session-titles"`，或在插件页用
+   **添加插件 → 安装第三方插件** 填本地目录绝对路径（页面会顺带写依赖、bundle 选择和 pnpm）；
+3. 确认 `package.json` 的 `dsh.profile.bundles` **末尾**是 `dsh-session-titles`：bundle patch 按该
+   顺序应用，放最后才能让禁用覆盖实验性 all-prompts bundle 重新插入的 provider；
+4. 重启 DSH。
+
+`web` profile 不含实验性 titles bundle，重启时 loader 会打印
+`patch: entry "optional-session-title-all-prompts" not found` 并跳过，属于无害警告。
+
+**不要同时使用安装器受管块和 bundle 安装**；bundle 安装后卸载走插件页 + `dsh plugin … remove`，
+不要再跑 `--remove-dsh`（它会把共享插件副本删掉，bundle 的 `link:` 依赖随即失效）。
 
 ### 7.6 卸载
 
@@ -859,6 +890,10 @@ bundle 的 `cordis.patch.yml`：
 给仍在使用的 profile。
 
 如果用户之前通过 Plugin Manager 装过 bundle，另行在插件页移除。
+
+bundle 安装的用户不要跑 `--remove-dsh`：它删的是 `~/.dsh/plugins/dsh-session-titles/` 这份共享
+副本，bundle 的 `link:` 依赖会指向空目录。要卸载就先 `dsh plugin --profile <p> remove
+dsh-session-titles`，再从 `dsh.profile.bundles` 移除包名。
 
 ---
 
@@ -914,7 +949,7 @@ bundle 的 `cordis.patch.yml`：
 | Agent 不调用工具 | 只有三段式兜底，进展不更新 | 系统提示段 + 工具描述强调时机；后续可选“回合结束 LLM 兜底” |
 | 工具/提示段占用上下文 | 每轮少量 token | 文案精简；标题事件 log-only，不进入模型上下文 |
 | 80 字节上限 | 长标题被截断 | `fitTitle` 按段裁剪；需要更长时同时调大服务与插件配置 |
-| 桌面 profile 由 Electron 独占 | CLI 无法安装 | 只改用户 patch 文件 + 相对路径加载，不走 `dsh plugin` |
+| 桌面 profile 由 Electron 独占 | `--dump-config` 被拒绝 | 安装器只改用户 patch 文件 + 相对路径加载；bundle 安装用 `dsh plugin` 的 pnpm 转发（可用）；校验靠临时 `DSH_HOME` 副本 |
 | bundle 顺序变化 | bundle 内的禁用失效 | 安装器把禁用放在最后应用的用户 patch 层 |
 | 应用正在运行时写 patch | 并发写冲突 | 提示退出/重启；临时文件 + rename；备份 |
 | 应用/插件管理器重写 `cordis.patch.yml` | 受管块被移动或覆盖 | 注释标记 + 重装可恢复；卸载用 `--remove-dsh` |
@@ -924,6 +959,8 @@ bundle 的 `cordis.patch.yml`：
 | DSH 版本漂移 | 服务/事件签名变化 | 只依赖公开 `ctx` 服务与 `session/title`；固定测试版本；发布时标注 `dshTarget` |
 | 插件无 locale/icon（可选 bundle） | 插件页显示默认图标 | 提供 `locale/{zh,en}.json` + `icon.svg` |
 | 卸载后内置 provider 仍被禁用 | 标题退回 fallback | `--remove-dsh` 删除整个受管块；不要只关插件行 |
+| 受管块与 bundle 并用 | `agent-session-titles` 行插两次 | 两条路径二选一；bundle 安装前先删受管块 |
+| bundle 顺序被工具改写 | 禁用失效、内置 provider 抢回标题 | 保持 `dsh-session-titles` 在 `dsh.profile.bundles` 末尾；失效时在插件页关掉 `optional-session-title-all-prompts` |
 | 日志压缩/替换 | 折叠缓存失效 | 校验 length/lastSeq，不匹配则整段重折 |
 
 ---
@@ -1061,3 +1098,55 @@ seq 18  "这个项目需要兼容当前软件 dee"  source=fallback
 
 桌面端这些包在 `DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/` 下；
 CLI 安装版在 `~/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/` 下。
+
+### 11.4 bundle 安装路径实测（DSH 0.2.1-rc.5，桌面端）
+
+背景：受管块安装的插件**不出现在插件页**。原因是插件页按 profile 的依赖记录枚举组合包——
+`dsh-plugin-manager` 的说明原话是“插件管理依据 profile 的依赖记录”，
+`dsh-client-ui-plugin-manager` 的「已安装插件」列的是其他 profile 组合包；patch 层里的外来行
+不属于任何组合包，自然无从登记。
+
+迁移步骤（`desktop` 与 `web` 各一次），实测可行：
+
+```bash
+# 1. 删掉 cordis.patch.yml 里的受管块（session-title-llm / optional-session-title-all-prompts / insert）
+# 2. 加 link 依赖，走宿主自带 pnpm（11.28.5）
+sh "$DSH" plugin --profile desktop add "link:$HOME/.dsh/plugins/dsh-session-titles"
+# 3. 确认 package.json
+#    dependencies:            "dsh-session-titles": "link:/Users/…/.dsh/plugins/dsh-session-titles"
+#    dsh.profile.bundles 末尾: "dsh-session-titles"
+```
+
+观察结果：
+
+- `dsh plugin --profile desktop …` **没有被拒绝**，pnpm 正常写入依赖与 lockfile，并在
+  `node_modules/` 建 `dsh-session-titles -> ../../../plugins/dsh-session-titles` 软链
+  （`--dump-config` 才是被 Electron 独占拒绝的那条命令）；
+- 依赖写好后，运行中的应用会把这个包**自动追加到 `dsh.profile.bundles` 末尾**；没自动追加时手动
+  追加，位置必须最后；
+- 把 desktop profile 复制到临时 `DSH_HOME` 改名后 `--dump-config`，组合结果为：
+
+```text
+# == @deepseek-ai/dsh-base, patched by @deepseek-ai/dsh-experimental-session-titles-bundle
+- id: session-title-llm
+  name: '@deepseek-ai/dsh-session-title-first-prompt-llm'
+  disabled: true
+...
+# == @deepseek-ai/dsh-experimental-session-titles-bundle, patched by dsh-session-titles
+- id: optional-session-title-all-prompts
+  name: '@deepseek-ai/dsh-session-title-all-prompts-llm'
+  disabled: true
+...
+# == dsh-session-titles
+- id: agent-session-titles
+  name: dsh-session-titles
+  config:
+    language: zh
+```
+
+即：两个内置 provider 都被禁用，`agent-session-titles` 恰好一行，`web` profile 同样成立（只是
+多一条 "entry not found" 无害警告）。重启桌面端后，插件页「已安装插件」出现「会话标题」卡片，
+可从页面开关行、改配置、卸载。
+
+结论：**bundle 路径和受管块路径都可用，按需二选一**。受管块路径省事、不碰 `package.json`；
+bundle 路径唯一的好处是插件页可管理，代价是删受管块 + 依赖 + bundles 顺序 + 重启。

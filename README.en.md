@@ -23,7 +23,7 @@ Send the [English Agent installation instructions](AGENT_INSTALL.md#english-inst
 
 ## Install from your terminal
 
-Requires macOS or Linux, Node.js 20+, Python 3.11+, and the client command you want to use (`codex`, `claude`, or `dsh`). Choose a target:
+Requires macOS or Linux, Node.js 20+ (plus Python 3.11+ for Codex and Claude Code), and the client you want to use (`codex`, `claude`, `dsh`, Antigravity, or `gemini`). Choose a target:
 
 ```bash
 # Auto-detect installed clients; install both when both are available.
@@ -40,6 +40,12 @@ npx --yes github:panda-z519/agent-session-titles --both
 
 # DeepSeek Harness only.
 npx --yes github:panda-z519/agent-session-titles --dsh --lang en
+
+# Antigravity only (alias --agy).
+npx --yes github:panda-z519/agent-session-titles --antigravity --lang en
+
+# Open-source Gemini CLI only (alias --gemini-cli).
+npx --yes github:panda-z519/agent-session-titles --gemini --lang en
 ```
 
 New installations default to Chinese. Select English with `--lang en`, or switch back with `--lang zh`. Rerunning the installer without `--lang` keeps the saved choice:
@@ -133,7 +139,7 @@ npx --yes github:panda-z519/agent-session-titles --antigravity --lang en
 npx --yes github:panda-z519/agent-session-titles --gemini --lang en
 ```
 
-- **Antigravity**: Copied to `~/.gemini/config/plugins/antigravity-session-titles/` and auto-discovered without editing `~/.gemini/config/config.json`. Uses plugin `rules/AGENTS.md`, `SessionStart` baseline marking, strict `PreToolUse` allowlisting, and `scripts/set-title.mjs` calling the official local `ConversationService`.
+- **Antigravity**: Copied to `~/.gemini/config/plugins/antigravity-session-titles/` and auto-discovered without editing `~/.gemini/config/config.json`. Uses plugin `rules/AGENTS.md`, `SessionStart` baseline marking, strict `PreToolUse` allowlisting for `set-title.mjs` (empty-stdout passthrough for all other commands), and `scripts/set-title.mjs` calling the official local `ConversationService`.
 - **Gemini CLI**: Copied to `~/.gemini/extensions/gemini-session-titles/`. Bundles a zero-dependency Stdio MCP tool (`set_session_title`), live `/dev/tty` OSC 0 terminal title updates, `AfterAgent` first-turn fallback, and `SessionEnd` atomic `summary` persistence. Set `"ui": { "dynamicWindowTitle": false }` in `~/.gemini/settings.json` so CLI status icons do not overwrite your terminal title.
 - Uninstall with `--remove-antigravity` or `--remove-gemini`. See [Antigravity & Gemini CLI design doc](docs/gemini-antigravity-session-titles.md).
 
@@ -144,8 +150,10 @@ npx --yes github:panda-z519/agent-session-titles --gemini --lang en
 | Codex | Registers `codex-session-titles`, grants narrowly scoped write access to `~/.codex/session-titles/`, checks the local SQLite state schema, and makes a consistent database backup before configuration changes. |
 | Claude Code | Registers `claude-session-titles` and adds `Edit(~/.cc-session-titles/**)` to `~/.claude/settings.json`, backing up existing settings before editing them. |
 | DeepSeek Harness | Copies `dsh-session-titles` to `~/.dsh/plugins/`, writes a managed block into each target profile's `cordis.patch.yml` user layer that disables the built-in title providers and inserts the plugin by relative path (or only disables them when the plugin is already a bundle), and backs up the file first. To make the plugin visible in the plugin page, install it as a bundle instead (`dsh plugin … add link:…` plus `dsh.profile.bundles`), which requires deleting the managed block first. |
+| Antigravity | Copies `antigravity-session-titles` to `~/.gemini/config/plugins/`, saves language in `~/.gemini/antigravity-session-titles/config.json`, and renders `rules/AGENTS.md` inside the plugin. Never modifies `~/.gemini/config/config.json`; only scans global rule files read-only for conflicts. |
+| Gemini CLI | Copies `gemini-session-titles` to `~/.gemini/extensions/`, saves language in `~/.gemini/gemini-session-titles/config.json`, and renders `GEMINI.md` inside the extension. Only inspects `~/.gemini/settings.json` read-only for `ui.dynamicWindowTitle` and `tools.enableHooks`. |
 
-`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and `DSH_HOME` select non-default configuration directories.
+`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `DSH_HOME`, `GEMINI_CONFIG_DIR`, and `GEMINI_CLI_HOME` select non-default configuration directories.
 
 ## Verify the behavior
 
@@ -154,6 +162,8 @@ npx --yes github:panda-z519/agent-session-titles --gemini --lang en
 3. In Codex, the plugin tries to apply a title after the tool call that writes its title file, even before Codex has named the session; if the name Codex generates after the first turn overwrites the plugin title, it is restored once on the next prompt. `Stop` and the next prompt provide fallback opportunities. Inspect `~/.codex/session-titles/<session-id>.state.json` for `phase`, `last_result`, and segment locks. When the Codex CLI uses the background app-server daemon, the plugin calls `thread/name/set` through its control socket, so an open CLI window refreshes its status-line title immediately. If the daemon is unavailable (for example with `--no-daemon`), the plugin falls back to writing SQLite directly, and an open window shows the new title only after it is reopened or after `/rename`. A database update alone does not prove the desktop sidebar refreshed immediately.
 4. In Claude Code, the first `UserPromptSubmit` can provide a provisional initial title. In the **desktop app**, a `PostToolUse` hook renames the session **immediately** after the Agent writes the title file. In the **CLI**, where that desktop tool does not exist, progress applies on a subsequent `UserPromptSubmit` (the `PostToolUse` hook reports a non-blocking error), subject to [Claude's supported hook output](https://code.claude.com/docs/en/hooks). Inspect `~/.cc-session-titles/<session-id>.txt` and the session state file when troubleshooting.
 5. In DeepSeek Harness, restart the app and start a new local session. The sidebar should show a three-part title, and it should update when the Agent moves to the next phase. Inspect the session log for `session/title` events; `source.provider` should be `agent-session-titles`. After a manual rename, the next message should keep the edited segment and restore the others. A free-form title is preserved as a whole; rewriting it as three parts resumes updates. With the bundle install, **Plugins → Installed plugins** should also list a “Session titles” card where you toggle the row, edit `language` / `maxTitleBytes`, and uninstall.
+6. In Antigravity, start a new conversation right away (no restart required); `antigravity-session-titles` also appears in the Customizations page. The Agent invokes `set-title.mjs` to update the sidebar title through `ConversationService`. Inspect `~/.gemini/antigravity-session-titles/state/<conversation-id>.json` for segment locks and protection state; subagent conversations are skipped automatically.
+7. In Gemini CLI, restart `gemini` and start a session. Calling the `set_session_title` MCP tool refreshes the live terminal window title via OSC 0; if the Agent skips calling it on the first turn, `AfterAgent` writes a deterministic three-part fallback; `SessionEnd` persists the final title into the transcript's `summary` field for `--list-sessions` and `/resume`.
 
 Historical Codex sessions re-enter title handling after a new user message. Sessions without a reliable plugin baseline may remain protected. The [Chinese usage guide](使用说明.md) has additional manual installation and troubleshooting details.
 
@@ -165,6 +175,8 @@ Rerun the appropriate `npx` command to update, then restart the client. Plugin n
 codex plugin remove codex-session-titles@agent-session-titles
 claude plugin uninstall claude-session-titles@agent-session-titles
 npx --yes github:panda-z519/agent-session-titles --remove-dsh
+npx --yes github:panda-z519/agent-session-titles --remove-antigravity
+npx --yes github:panda-z519/agent-session-titles --remove-gemini
 ```
 
 Run only the command for the client you installed. You can remove the write-access configuration separately. Existing session data and backups are kept. `--remove-dsh` removes the managed block and the plugin copy but keeps existing session titles; do not merely disable the plugin row, because the built-in title provider remains disabled by the user patch.
@@ -178,6 +190,8 @@ Run only the command for the client you installed. You can remove the write-acce
 - DeepSeek Harness allows only one session-title provider. The installer disables the built-in providers in the profile's user patch; if another third-party title plugin registers first, this plugin degrades to inactive and logs a warning.
 - DSH titles default to an 80-byte limit. Long titles trim current progress first, then the session summary; raise both the `session-title` service limit and the plugin config if you need longer titles.
 - The DSH desktop `desktop` profile is owned by the Electron app; only `--dump-config` is refused for it, while `dsh plugin` still forwards pnpm. The installer writes only the user patch layer and skips desktop validation; restart the app to load the plugin. To inspect the composed desktop tree, copy the profile into a temporary `DSH_HOME` under another name and run `--dump-config` there.
+- In Antigravity, `set-title.mjs` talks to the local `ConversationService` from `run_command`. Under a strict terminal sandbox that blocks loopback (`localhost`) HTTP traffic, run outside the sandbox or allow loopback access.
+- In Gemini CLI, `ui.dynamicWindowTitle` defaults to `true` and overwrites the terminal title with status icons; set `"ui": { "dynamicWindowTitle": false }` in `~/.gemini/settings.json` to keep three-part terminal titles. Transcript `summary` updates run on `SessionEnd` to avoid racing with in-memory session flushes.
 - Lifecycle-hook plugins are intended for local desktop installation and [cannot be submitted with hooks to OpenAI's public plugin directory](https://developers.openai.com/plugins/build/plugins).
 
 ## Community

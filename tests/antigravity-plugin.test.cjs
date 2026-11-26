@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -251,7 +252,7 @@ test("Antigravity 沙箱 403 报错返回友好提示且绝不泄露 CSRF 令牌
   }
 });
 
-test("Antigravity PreToolUse 白名单只放行纯净 set-title.mjs，拦截所有命令拼接与注入", async () => {
+test("Antigravity PreToolUse 白名单仅放行纯净 set-title.mjs，无关命令必须空输出透传默认策略", async () => {
   const { handleHookPayload, isAllowedSetTitleCommand } = await importScript(
     path.join(AGY_SCRIPTS, "hook.mjs"),
   );
@@ -302,7 +303,7 @@ test("Antigravity PreToolUse 白名单只放行纯净 set-title.mjs，拦截所�
     assert.equal(isAllowedSetTitleCommand(cmd, expectedScript), false, `should reject: ${cmd}`);
   }
 
-  // 验证 PreToolUse 钩子整体响应
+  // 匹配时返回 decision=allow
   const allowedOut = await handleHookPayload(
     {
       hookEventName: "PreToolUse",
@@ -317,6 +318,7 @@ test("Antigravity PreToolUse 白名单只放行纯净 set-title.mjs，拦截所�
   );
   assert.equal(allowedOut.decision, "allow");
 
+  // 无关命令必须返回 null，且 CLI 子进程 stdout 严格为空字符串（0 字节），绝不能输出 {}
   const unrelatedOut = await handleHookPayload(
     {
       hookEventName: "PreToolUse",
@@ -327,7 +329,18 @@ test("Antigravity PreToolUse 白名单只放行纯净 set-title.mjs，拦截所�
     },
     { PLUGIN_ROOT: pluginRoot },
   );
-  assert.deepEqual(unrelatedOut, {});
+  assert.equal(unrelatedOut, null);
+
+  const hookCliRes = spawnSync(process.execPath, [path.join(AGY_SCRIPTS, "hook.mjs")], {
+    input: JSON.stringify({
+      hookEventName: "PreToolUse",
+      toolCall: { name: "run_command", args: { CommandLine: "git status" } },
+    }),
+    env: { ...process.env, PLUGIN_ROOT: pluginRoot },
+    encoding: "utf8",
+  });
+  assert.equal(hookCliRes.status, 0);
+  assert.equal(hookCliRes.stdout, "");
 });
 
 test("Antigravity 并发调用不误锁段、非新会话不误开守卫、跨语言报错语言一致", async () => {

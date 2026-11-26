@@ -2,7 +2,8 @@
 /**
  * Antigravity 生命周期钩子入口：
  * - SessionStart：为新会话登记 session_started_by_plugin 基线标记，区分新会话自动起名与历史旧会话。
- * - PreToolUse (run_command)：严格白名单校验，仅自动放行本插件的 set-title.mjs 命令，不干预其他任何命令。
+ * - PreToolUse (run_command)：严格白名单校验，仅对本插件纯净的 set-title.mjs 返回 decision=allow 免弹窗；
+ *   对其他无关命令必须保持空输出（0 字节，退出码 0）以透传宿主默认权限策略，绝不输出缺少 decision 的 {}。
  */
 
 import fs from "node:fs";
@@ -153,6 +154,9 @@ export function isAllowedSetTitleCommand(commandLine, expectedScriptPath) {
   return hasStatus && hasProgress;
 }
 
+/**
+ * 返回值为对象时输出 JSON；返回 null 时保持 stdout 为空（0 字节）以透传宿主默认策略。
+ */
 export async function handleHookPayload(payload, env = process.env) {
   const eventName = payload?.hookEventName;
 
@@ -187,7 +191,7 @@ export async function handleHookPayload(payload, env = process.env) {
     const toolName = payload?.toolCall?.name;
     const commandLine = payload?.toolCall?.args?.CommandLine;
     if (toolName !== "run_command" || typeof commandLine !== "string") {
-      return {};
+      return null;
     }
     const selfDir = path.dirname(fileURLToPath(import.meta.url));
     const expectedScript = env.PLUGIN_ROOT
@@ -199,7 +203,8 @@ export async function handleHookPayload(payload, env = process.env) {
         reason: "Allow antigravity-session-titles title update script",
       };
     }
-    return {};
+    // 重要：无关命令必须返回 null（空 stdout），否则 {} 会被 Antigravity 当成拒绝执行
+    return null;
   }
 
   return {};
@@ -210,24 +215,26 @@ async function main() {
   try {
     raw = fs.readFileSync(0, "utf8");
   } catch {
-    process.stdout.write("{}\n");
     return;
   }
   let payload = {};
   try {
     payload = raw.trim() ? JSON.parse(raw) : {};
   } catch {
-    process.stdout.write("{}\n");
     return;
   }
   try {
     const output = await handleHookPayload(payload);
-    process.stdout.write(`${JSON.stringify(output)}\n`);
+    if (output !== null && output !== undefined) {
+      process.stdout.write(`${JSON.stringify(output)}\n`);
+    }
   } catch (error) {
     console.error(
       `[antigravity-session-titles] hook error: ${error instanceof Error ? error.message : String(error)}`,
     );
-    process.stdout.write("{}\n");
+    if (payload?.hookEventName !== "PreToolUse") {
+      process.stdout.write("{}\n");
+    }
   }
 }
 

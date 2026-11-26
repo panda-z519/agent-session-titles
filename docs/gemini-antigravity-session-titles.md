@@ -2,7 +2,7 @@
 
 > 结论先行：Google 体系下存在两款不同架构的产品——**Antigravity**（桌面端 / IDE / `agy` CLI）与开源 **Gemini CLI**（`gemini` 命令）。两者都采用纯 Node.js 20+（零第三方依赖）与「状态｜会话摘要｜当前进展」三段式模型，但各自贴合宿主原生扩展机制：
 >
-> - **Antigravity**：安装原生插件至 `~/.gemini/config/plugins/antigravity-session-titles/`（`plugin.json` + 根目录 `hooks.json` + `rules/AGENTS.md`）。经本机 `hub-2.35.2` 探针实测，钩子子进程不含 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`，而智能体的 `run_command` 完整具备上述环境变量；因此采用 **规则 + `set-title.mjs`（调用官方 `ConversationService`）+ `PreToolUse` 严格白名单放行 + `SessionStart` 新会话标记**。
+> - **Antigravity**：安装原生插件至 `~/.gemini/config/plugins/antigravity-session-titles/`（`plugin.json` + 根目录 `hooks.json` + `rules/AGENTS.md`）。经本机 `hub-2.35.2` 探针与真机实测：钩子子进程不含 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`，而智能体的 `run_command` 完整具备上述环境变量；且 `PreToolUse` 对无关命令输出 `{}` 会被宿主判定为拒绝，而**空输出（0 字节，退出码 0）**则透传宿主默认策略。因此采用 **常驻规则 + `set-title.mjs`（调用官方 `ConversationService`）+ `PreToolUse` 白名单免弹窗（无关命令空输出透传）+ `SessionStart` 新会话标记**。
 > - **开源 Gemini CLI**：安装原生扩展至 `~/.gemini/extensions/gemini-session-titles/`（`gemini-extension.json` + `hooks/hooks.json` + `GEMINI.md`）。通过扩展内嵌的零依赖 Stdio MCP 工具 `set_session_title` 提交标题，实时刷新终端窗口标题（`/dev/tty` OSC 0），`AfterAgent` 兜底首轮纯聊天，`SessionEnd` 将最终三段标题原子写回会话记录的 `summary` 字段。
 
 ---
@@ -21,6 +21,7 @@
    - 钩子子进程仅收到 `ANTIGRAVITY_CONVERSATION_ID`、`PLUGIN_DATA`、`PLUGIN_ROOT`，**不包含** `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`。
    - `PostToolUse` 中的 `toolCall.name` 为原生工具名（如 `read_file`、`run_command`）。
    - 子代理会话同样会触发全局插件的生命周期钩子。
+   - **真机重要发现**：执行 `~/.gemini/config/...` 下的脚本会触发 `Allow run session helper script?` 审批弹窗，且弹窗按完整命令行记忆（参数变化会再次弹窗）。在 `PreToolUse` 钩子中，对无关命令输出 `{}` 会被宿主当作拒绝（`tool call denied by pre-tool hook`），而**保持空输出（0 字节，退出码 0）**则透传宿主默认权限策略；因此仅对纯净的 `set-title.mjs` 返回 `{"decision":"allow"}` 即可同时实现“零弹窗 + 不拦截普通命令”。
 3. **官方插件约束**：
    - 原生插件的 `hooks.json` 必须位于插件根目录（不是 `hooks/hooks.json`）。
    - 严禁手改 `~/.gemini/config/config.json`（该文件存储权限授权与用户设置，手改会丢失状态且不热加载）；放入 `~/.gemini/config/plugins/<dir>/` 即可自动发现并默认启用。
@@ -32,13 +33,13 @@
 | 组件 | 职责 |
 | --- | --- |
 | `plugin.json` | 原生插件清单，声明名称与元信息，自动出现在 Customizations 页面。 |
-| `hooks.json` | 注册 `SessionStart`（标记新会话）与 `PreToolUse`（仅对 `run_command` 做白名单校验）。 |
+| `hooks.json` | 注册 `SessionStart`（标记新会话）与 `PreToolUse`（仅对本插件纯净的 `set-title.mjs` 返回 `allow`，其他命令空输出透传）。 |
 | `rules/AGENTS.md` | 随插件启停的常驻规则，不修改用户全局 `GEMINI.md` / `AGENTS.md`，也不往对话轨迹反复注入 `systemMessage`。 |
 | `scripts/title.mjs` | 三段式纯函数（与 DSH v0.7.0 一致的「会话摘要」模型、9 个中英文状态词、UTF-8 安全截断）。 |
 | `scripts/state.mjs` | 会话状态持久化（`~/.gemini/antigravity-session-titles/state/<id>.json`）、原子锁目录、段锁对账与首轮自动起名守卫。 |
 | `scripts/api.mjs` | 基于 Node.js 原生 `fetch` 的 `ConversationService` 客户端，严禁在日志或报错中输出 CSRF 令牌。 |
-| `scripts/set-title.mjs` | 命令行改名入口：跳过子代理 → 读状态对账 → 合并段锁与字节预算 → 调用 `UpdateConversation` 即时刷新侧边栏。 |
-| `scripts/hook.mjs` | `SessionStart` 写入 `session_started_by_plugin: true`；`PreToolUse` 严格词法解析，拒绝一切 shell 元字符与命令拼接，仅放行纯净的本插件 `set-title.mjs` 调用。 |
+| `scripts/set-title.mjs` | 命令行改名入口：锁内拉取当前标题与跳过子代理 → 读状态对账 → 合并段锁与字节预算 → 调用 `UpdateConversation` 即时刷新侧边栏。 |
+| `scripts/hook.mjs` | `SessionStart` 写入 `session_started_by_plugin: true`；`PreToolUse` 严格词法校验并只放行纯净 `set-title.mjs`，无关命令或异常时保持空输出（0 字节）不阻断。 |
 
 ### 关键保护机制
 
@@ -90,7 +91,7 @@ npx --yes github:panda-z519/agent-session-titles --remove-gemini
 ## 5. 验证清单与已知限制
 
 ### 自动化验证（已接入 `npm test`）
-- `tests/antigravity-plugin.test.cjs`：覆盖 `title.mjs` 一致性、模拟 `ConversationService` 全流程（自动起名接管、一次性恢复、段锁、自由格式保护与恢复、历史会话保护、子代理跳过、403 沙箱不泄露令牌）与 `PreToolUse` 白名单防注入测试。
+- `tests/antigravity-plugin.test.cjs`：覆盖 `title.mjs` 一致性、模拟 `ConversationService` 全流程（自动起名接管、一次性恢复、并发调用、段锁、自由格式保护与恢复、历史会话保护、子代理跳过、403 沙箱不泄露令牌）以及 `PreToolUse` 白名单防注入与无关命令空输出透传测试。
 - `tests/gemini-plugin.test.cjs`：覆盖 `SessionStart`/`BeforeAgent`/`AfterAgent`/`SessionEnd`、Stdio MCP 协议、模拟 TTY OSC 写入与控制字符过滤、JSON 与 JSONL `summary` 落盘和外部段锁。
 - `tests/installer-gemini-antigravity.test.cjs`：覆盖参数解析、双端隔离安装/切换语言/保留 `config.json` 与 `settings.json`/卸载。
 

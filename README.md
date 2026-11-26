@@ -4,7 +4,7 @@
 
 [![LINUX DO](https://img.shields.io/badge/LINUX_DO-community-1a1a1a)](https://linux.do)
 
-为 **Codex**、**Claude Code** 和 **DeepSeek Harness** 的本地会话维护可选中文或英文的三段式标题：
+为 **Codex**、**Claude Code**、**DeepSeek Harness**、**Antigravity** 和开源 **Gemini CLI** 的本地会话维护可选中文或英文的三段式标题：
 
 ```text
 状态｜初始需求｜当前进展
@@ -16,7 +16,7 @@ Building | Session titles | Add bilingual support
 
 上图为 Codex CLI：每轮对话后，窗口标题和底部状态栏的会话标题随进展即时刷新。
 
-中间段保留用户最初要解决的问题；DeepSeek Harness 的中间段按整个会话做简短摘要，而不是只复述首条需求。状态和末段在阶段变化时更新，无须等整个回合结束。当前支持的自动状态为「聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置」。用户手动修改哪一段，插件就保留并锁定哪一段，其余段继续自动更新；手动状态词可以不在自动状态列表中。标题只有这三段，工作树和无项目会话都不额外加前缀或目录名。无法可靠拆分或确认来源的名称会整体保留；Claude Code 桌面端在首个标题确认前自动起的名字不算人工改名，插件会继续沿用自己的标题。
+中间段保留用户最初要解决的问题；DeepSeek Harness、Antigravity 和 Gemini CLI 的中间段按整个会话做简短摘要，而不是只复述首条需求。状态和末段在阶段变化时更新，无须等整个回合结束。当前支持的自动状态为「聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置」。用户手动修改哪一段，插件就保留并锁定哪一段，其余段继续自动更新；手动状态词可以不在自动状态列表中。标题只有这三段，工作树和无项目会话都不额外加前缀或目录名。无法可靠拆分或确认来源的名称会整体保留；Claude Code 桌面端在首个标题确认前自动起的名字不算人工改名，插件会继续沿用自己的标题。
 
 ## 直接交给 Agent 安装
 
@@ -114,6 +114,24 @@ Harness 后生效。桌面端的 `desktop` profile 由 Electron 独占，CLI 拒
 
 原理、边界和验证步骤见 [DSH 方案文档](docs/dsh-session-titles.md)。
 
+### Antigravity 与开源 Gemini CLI
+
+只需 Node.js 20+（零第三方依赖，不要求 Python）。可单独安装或同时安装：
+
+```bash
+# 安装 Antigravity 原生插件（覆盖桌面端 / IDE / agy CLI，别名 --agy）
+npx --yes github:panda-z519/agent-session-titles --antigravity --lang zh
+
+# 安装开源 Gemini CLI 扩展（别名 --gemini-cli）
+npx --yes github:panda-z519/agent-session-titles --gemini --lang zh
+```
+
+- **Antigravity**：复制到 `~/.gemini/config/plugins/antigravity-session-titles/`，由宿主自动发现并启用，**不修改** `~/.gemini/config/config.json`。通过常驻 `rules/AGENTS.md` 引导智能体调用 `scripts/set-title.mjs`（经官方 `ConversationService` 即时刷新侧边栏标题），`SessionStart` 钩子标记新会话以区分首轮自动起名与历史旧会话，`PreToolUse` 钩子严格白名单放行纯净的改名脚本。
+- **开源 Gemini CLI**：复制到 `~/.gemini/extensions/gemini-session-titles/`。通过 `gemini-extension.json` 注册零依赖本地 Stdio MCP 工具 `set_session_title`，即时向 `/dev/tty` 写入 OSC 0 刷新终端窗口标题，`AfterAgent` 兜底首轮纯聊天，`SessionEnd` 将最终三段标题原子写回会话记录的 `summary` 字段。若终端标题被 CLI 图标覆盖，请在 `~/.gemini/settings.json` 中把 `ui.dynamicWindowTitle` 设为 `false`。
+- **卸载**：分别使用 `--remove-antigravity`（`--remove-agy`）或 `--remove-gemini`（`--remove-gemini-cli`），保留已有会话标题与历史记录。
+
+实测证据、安全边界与验证清单见 [Antigravity 与 Gemini CLI 方案文档](docs/gemini-antigravity-session-titles.md)。
+
 ### 全局规则文件
 
 标题规则由插件钩子在每个会话中自动注入，**不需要**在全局 `AGENTS.md`（Codex）或 `CLAUDE.md`（Claude Code）里手写。安装器默认不修改这两个文件，只扫描其中疑似手写的会话标题规则，并在输出里指出行号，提醒你核对，避免和插件规则重复或冲突。
@@ -135,8 +153,10 @@ npx --yes github:panda-z519/agent-session-titles --remove-rules
 | Codex | 注册并安装 `codex-session-titles` 插件；把 `~/.codex/session-titles/` 加入窄范围可写目录；更新前检查状态库结构并创建 SQLite 一致性备份。 |
 | Claude Code | 注册并安装 `claude-session-titles` 插件；在 `~/.claude/settings.json` 中加入 `Edit(~/.cc-session-titles/**)`；改动前备份已有设置。 |
 | DeepSeek Harness | 复制 `dsh-session-titles` 到 `~/.dsh/plugins/`；在目标 profile 的 `cordis.patch.yml` 用户层写入受管块，禁用内置标题 provider，并用相对路径加载插件；若已作为 bundle 安装则只写禁用行；修改前备份。想让插件出现在插件页时，可改用组合包方式（`dsh plugin … add link:…` + `dsh.profile.bundles`），此时需先删受管块。 |
+| Antigravity | 复制 `antigravity-session-titles` 到 `~/.gemini/config/plugins/`；在 `~/.gemini/antigravity-session-titles/config.json` 保存语言并渲染插件内 `rules/AGENTS.md`；**不修改** `~/.gemini/config/config.json`，仅只读扫描冲突规则。 |
+| Gemini CLI | 复制 `gemini-session-titles` 到 `~/.gemini/extensions/`；在 `~/.gemini/gemini-session-titles/config.json` 保存语言并渲染扩展内 `GEMINI.md`；仅只读检查 `~/.gemini/settings.json` 中的 `ui.dynamicWindowTitle` 与 `tools.enableHooks`。 |
 
-已安装旧版用户级 `session-title.sh` 的客户端需要明确传入 `--migrate`；安装器会备份后移除匹配的旧钩子注册，再安装插件。`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 和 `DSH_HOME` 分别支持自定义配置目录。
+已安装旧版用户级 `session-title.sh` 的客户端需要明确传入 `--migrate`；安装器会备份后移除匹配的旧钩子注册，再安装插件。`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`DSH_HOME`、`GEMINI_CONFIG_DIR` 和 `GEMINI_CLI_HOME` 分别支持自定义配置目录。
 
 ## 验证标题
 
@@ -158,6 +178,8 @@ npx --yes github:panda-z519/agent-session-titles --remove-rules
 codex plugin remove codex-session-titles@agent-session-titles
 claude plugin uninstall claude-session-titles@agent-session-titles
 npx --yes github:panda-z519/agent-session-titles --remove-dsh
+npx --yes github:panda-z519/agent-session-titles --remove-antigravity
+npx --yes github:panda-z519/agent-session-titles --remove-gemini
 ```
 
 只使用一端时运行该端的卸载命令。准备脚本添加的可写目录或 `Edit` 规则可从用户配置中单独移除；旧版独立钩子和备份不会被自动删除。`--remove-dsh` 会删除受管块和插件副本，保留已有会话标题事件；不要只关闭插件行，否则内置标题 provider 仍处于禁用状态。

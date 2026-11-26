@@ -27,8 +27,12 @@
 | `--both` | 同时安装两个客户端 / both clients |
 | `--dsh` | 安装 DeepSeek Harness / install DeepSeek Harness |
 | `--dsh-profile <name>` | 指定 DSH profile，可重复 / target a DSH profile (repeatable) |
-| `--all` | 三个客户端都安装 / all three clients |
+| `--antigravity` / `--agy` | 安装 Antigravity 原生插件 / install Antigravity native plugin |
+| `--gemini` / `--gemini-cli` | 安装开源 Gemini CLI 扩展 / install Gemini CLI extension |
+| `--all` | 多端一起安装（自动纳入已检测到的 Antigravity / Gemini CLI） / install all clients |
 | `--remove-dsh` | 只删除 DSH 受管块和插件副本 / remove only the DSH managed block and plugin copy |
+| `--remove-antigravity` | 只删除 Antigravity 插件副本 / remove Antigravity plugin copy |
+| `--remove-gemini` | 只删除 Gemini CLI 扩展副本 / remove Gemini CLI extension copy |
 | `--lang zh` | 中文标题 / Chinese titles |
 | `--lang en` | 英文标题 / English titles |
 | `--migrate` | 备份并迁移旧标题钩子 / back up and migrate legacy title hooks |

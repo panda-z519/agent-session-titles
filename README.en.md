@@ -4,7 +4,7 @@
 
 [![LINUX DO](https://img.shields.io/badge/LINUX_DO-community-1a1a1a)](https://linux.do)
 
-Automatically maintain three-part titles for local **Codex**, **Claude Code**, and **DeepSeek Harness** sessions:
+Automatically maintain three-part titles for local **Codex**, **Claude Code**, **DeepSeek Harness**, **Antigravity**, and **Gemini CLI** sessions:
 
 ```text
 Status | Initial request | Current progress
@@ -15,7 +15,7 @@ Building | Session titles | Add bilingual support
 
 Codex CLI shown above (Chinese titles): after each turn, the session title in the window title and the bottom status line refreshes immediately.
 
-The initial request stays stable. For DeepSeek Harness, the middle part is a short summary of the whole session, not just the initial request. Status and progress change at meaningful phase transitions. If you manually edit one segment, the plugin preserves that segment while continuing to update the others. Manually chosen status words do not have to match the automatic status list. Titles contain only these three parts: worktree and project-less sessions get no extra prefix or directory name. A title whose source or three-part structure cannot be confirmed is preserved as a whole; a name the Claude Code desktop app generates before the first plugin title is confirmed is not treated as a manual edit.
+The initial request stays stable. For DeepSeek Harness, Antigravity, and Gemini CLI, the middle part is a short summary of the whole session, not just the initial request. Status and progress change at meaningful phase transitions. If you manually edit one segment, the plugin preserves that segment while continuing to update the others. Manually chosen status words do not have to match the automatic status list. Titles contain only these three parts: worktree and project-less sessions get no extra prefix or directory name. A title whose source or three-part structure cannot be confirmed is preserved as a whole; a name the Claude Code desktop app generates before the first plugin title is confirmed is not treated as a manual edit.
 
 ## Install with an Agent
 
@@ -120,6 +120,22 @@ prints an `entry "optional-session-title-all-prompts" not found` note at boot; i
 - The default title limit is 80 bytes; long titles trim current progress first, then the session summary.
 
 See the [DSH design document](docs/dsh-session-titles.md) for the mechanism, boundaries, and verification.
+
+### Antigravity & Gemini CLI
+
+Requires Node.js 20+ only (no Python required). Install either or both:
+
+```bash
+# Antigravity native plugin (Desktop / IDE / agy CLI; alias --agy)
+npx --yes github:panda-z519/agent-session-titles --antigravity --lang en
+
+# Open-source Gemini CLI extension (alias --gemini-cli)
+npx --yes github:panda-z519/agent-session-titles --gemini --lang en
+```
+
+- **Antigravity**: Copied to `~/.gemini/config/plugins/antigravity-session-titles/` and auto-discovered without editing `~/.gemini/config/config.json`. Uses plugin `rules/AGENTS.md`, `SessionStart` baseline marking, strict `PreToolUse` allowlisting, and `scripts/set-title.mjs` calling the official local `ConversationService`.
+- **Gemini CLI**: Copied to `~/.gemini/extensions/gemini-session-titles/`. Bundles a zero-dependency Stdio MCP tool (`set_session_title`), live `/dev/tty` OSC 0 terminal title updates, `AfterAgent` first-turn fallback, and `SessionEnd` atomic `summary` persistence. Set `"ui": { "dynamicWindowTitle": false }` in `~/.gemini/settings.json` so CLI status icons do not overwrite your terminal title.
+- Uninstall with `--remove-antigravity` or `--remove-gemini`. See [Antigravity & Gemini CLI design doc](docs/gemini-antigravity-session-titles.md).
 
 ## What the installer changes
 

@@ -1,0 +1,51 @@
+/**
+ * Antigravity 插件文案与规则渲染（中英文）。
+ */
+
+export const MESSAGES = {
+  zh: {
+    statusInvalid: "状态词不合法；请使用：聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置。",
+    progressEmpty: "当前进展不能为空。",
+    separator: "状态、会话摘要和当前进展里不能包含分隔符（｜ 或 |）。",
+    length: "标题超出长度预算；请缩短当前进展或会话摘要。",
+    wholeFreeform: "当前标题是自由格式，已整体保留；要恢复自动维护，请先手动改成三段式。",
+    wholeBaseline: "当前会话已有无插件基线的历史标题，保守保留原名；要恢复自动维护，请先手动改成三段式。",
+    subagent: "子代理会话不维护标题。",
+    missingEnv:
+      "缺少 Antigravity 会话接口环境变量（ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN / ANTIGRAVITY_CONVERSATION_ID），本次未更新标题。",
+    sandboxHint:
+      "无法访问本机 Antigravity ConversationService（可能受终端沙箱限制）；请在沙箱外或检查网络策略后重试。",
+    updated(title, locked) {
+      const suffix = locked.length > 0 ? `（保留锁定段：${locked.join("、")}）` : "";
+      return `会话标题已更新：${title}${suffix}`;
+    },
+    unchanged(title, locked) {
+      const suffix = locked.length > 0 ? `（锁定段：${locked.join("、")}）` : "";
+      return `会话标题未变：${title}${suffix}`;
+    },
+  },
+  en: {
+    statusInvalid:
+      "Invalid status word; use Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused.",
+    progressEmpty: "Current progress must not be empty.",
+    separator: "Status, session summary, and current progress must not contain separators (｜ or |).",
+    length: "The title exceeds its byte budget; shorten the current progress or session summary.",
+    wholeFreeform:
+      "The current title is free-form and preserved as a whole. Rename it to a three-part title to resume automatic updates.",
+    wholeBaseline:
+      "This existing session already has a title without a plugin baseline and is preserved. Rename it to a three-part title to resume automatic updates.",
+    subagent: "Subagent sessions do not maintain a title.",
+    missingEnv:
+      "Missing Antigravity conversation environment variables (ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN / ANTIGRAVITY_CONVERSATION_ID); title was not updated.",
+    sandboxHint:
+      "Unable to reach local Antigravity ConversationService (possibly blocked by terminal sandbox); retry outside sandbox or check local permissions.",
+    updated(title, locked) {
+      const suffix = locked.length > 0 ? ` (locked: ${locked.join(", ")})` : "";
+      return `Session title updated: ${title}${suffix}`;
+    },
+    unchanged(title, locked) {
+      const suffix = locked.length > 0 ? ` (locked: ${locked.join(", ")})` : "";
+      return `Session title unchanged: ${title}${suffix}`;
+    },
+  },
+};

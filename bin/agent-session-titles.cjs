@@ -12,6 +12,8 @@ const CODEX_PLUGIN_NAME = "codex-session-titles";
 const CLAUDE_MARKETPLACE_NAME = PRODUCT_NAME;
 const CLAUDE_PLUGIN_NAME = "claude-session-titles";
 const DSH_PLUGIN_NAME = "dsh-session-titles";
+const ANTIGRAVITY_PLUGIN_NAME = "antigravity-session-titles";
+const GEMINI_EXTENSION_NAME = "gemini-session-titles";
 const DSH_PATCH_START = "# >>> agent-session-titles (managed) >>>";
 const DSH_PATCH_END = "# <<< agent-session-titles (managed) <<<";
 // 0.6.0 之前的插件源名称与复制目录；升级时自动卸载，避免新旧钩子重复运行
@@ -112,7 +114,7 @@ function section(title) {
 }
 
 function printHelp() {
-  console.log(`Agent Session Titles：Codex、Claude Code 与 DeepSeek Harness 会话标题插件安装器
+  console.log(`Agent Session Titles：Codex、Claude Code、DeepSeek Harness、Antigravity 与 Gemini CLI 会话标题插件安装器
 
 用法：
   npx --yes github:panda-z519/agent-session-titles
@@ -120,27 +122,37 @@ function printHelp() {
   npx --yes github:panda-z519/agent-session-titles --claude
   npx --yes github:panda-z519/agent-session-titles --both
   npx --yes github:panda-z519/agent-session-titles --dsh --lang zh
+  npx --yes github:panda-z519/agent-session-titles --antigravity --lang zh
+  npx --yes github:panda-z519/agent-session-titles --gemini --lang zh
   npx --yes github:panda-z519/agent-session-titles --all --lang en
 
 选项：
-  --lang zh|en  标题语言；首次安装默认中文，更新时保留上次选择
-  --migrate     备份配置并迁移旧版用户级标题钩子
-  --rules       在全局 AGENTS.md / CLAUDE.md 末尾写入（或更新）带标记的标题规则块
-  --remove-rules  只删除安装器写入的标题规则块，不安装插件
-  --dsh         安装 DeepSeek Harness 插件
+  --lang zh|en          标题语言；首次安装默认中文，更新时保留上次选择
+  --migrate             备份配置并迁移旧版用户级标题钩子
+  --rules               在全局 AGENTS.md / CLAUDE.md 末尾写入（或更新）带标记的标题规则块
+  --remove-rules        只删除安装器写入的标题规则块，不安装插件
+  --dsh                 安装 DeepSeek Harness 插件
   --dsh-profile <name>  指定 DSH profile，可重复；默认 desktop + web（存在时）
-  --all         Codex + Claude Code + DeepSeek Harness
-  --remove-dsh  只删除 DSH 受管块和插件副本
+  --antigravity / --agy 安装 Antigravity 原生插件（覆盖桌面端 / IDE / agy CLI）
+  --gemini / --gemini-cli  安装开源 Gemini CLI 扩展
+  --all                 Codex + Claude Code + DeepSeek Harness（并自动安装已检测到的 Antigravity / Gemini CLI）
+  --remove-dsh          只删除 DSH 受管块和插件副本
+  --remove-antigravity  只删除 Antigravity 插件副本（别名 --remove-agy）
+  --remove-gemini       只删除 Gemini CLI 扩展副本（别名 --remove-gemini-cli）
 
 默认不修改全局规则文件，只提示其中可能与插件规则重复或冲突的行；
 已存在的托管规则块会随重装自动更新。
 
 环境变量：
-  CODEX_HOME  Codex 配置目录，默认使用 ~/.codex
-  CLAUDE_CONFIG_DIR  Claude Code 配置目录，默认使用 ~/.claude
-  DSH_HOME  DeepSeek Harness 数据目录，默认使用 ~/.dsh
+  CODEX_HOME                  Codex 配置目录，默认使用 ~/.codex
+  CLAUDE_CONFIG_DIR           Claude Code 配置目录，默认使用 ~/.claude
+  DSH_HOME                    DeepSeek Harness 数据目录，默认使用 ~/.dsh
+  GEMINI_CONFIG_DIR           Antigravity 全局配置目录，默认使用 ~/.gemini/config
+  ANTIGRAVITY_TITLE_DATA_DIR  Antigravity 标题状态目录，默认使用 ~/.gemini/antigravity-session-titles
+  GEMINI_CLI_HOME             开源 Gemini CLI 数据目录，默认使用 ~/.gemini
+  GEMINI_TITLE_DATA_DIR       开源 Gemini CLI 标题状态目录，默认使用 <GEMINI_CLI_HOME>/gemini-session-titles
 
-安装器会检测 PATH 中的 codex、claude 和 dsh；只安装显式选择或检测到的客户端。
+安装器会检测本机已有的客户端；只安装显式选择或检测到的客户端。
 若已配置旧版用户级标题钩子，需使用 --migrate 才会迁移到插件。`);
 }
 
@@ -182,6 +194,13 @@ function parseOptions(args) {
   let dsh = false;
   let dshExplicit = false;
   let removeDsh = false;
+  let antigravity = false;
+  let antigravityExplicit = false;
+  let removeAntigravity = false;
+  let gemini = false;
+  let geminiExplicit = false;
+  let removeGemini = false;
+  let all = false;
   const dshProfiles = [];
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
@@ -191,12 +210,15 @@ function parseOptions(args) {
       }
       target = argument.slice(2);
     } else if (argument === "--all") {
-      if (target !== null || dshExplicit) {
-        throw new Error("--all 不能与 --codex、--claude、--both 或 --dsh 组合使用。");
+      if (target !== null || dshExplicit || antigravityExplicit || geminiExplicit) {
+        throw new Error("--all 不能与 --codex、--claude、--both、--dsh、--antigravity 或 --gemini 组合使用。");
       }
       target = "both";
       dsh = true;
       dshExplicit = true;
+      antigravity = true;
+      gemini = true;
+      all = true;
     } else if (argument === "--dsh") {
       if (dshExplicit) {
         throw new Error("--dsh 不能重复指定。");
@@ -219,6 +241,28 @@ function parseOptions(args) {
         throw new Error("--remove-dsh 不能重复指定。");
       }
       removeDsh = true;
+    } else if (argument === "--antigravity" || argument === "--agy") {
+      if (antigravityExplicit || all) {
+        throw new Error("--antigravity / --agy 不能重复或与 --all 组合使用。");
+      }
+      antigravity = true;
+      antigravityExplicit = true;
+    } else if (argument === "--remove-antigravity" || argument === "--remove-agy") {
+      if (removeAntigravity) {
+        throw new Error("--remove-antigravity 不能重复指定。");
+      }
+      removeAntigravity = true;
+    } else if (argument === "--gemini" || argument === "--gemini-cli") {
+      if (geminiExplicit || all) {
+        throw new Error("--gemini / --gemini-cli 不能重复或与 --all 组合使用。");
+      }
+      gemini = true;
+      geminiExplicit = true;
+    } else if (argument === "--remove-gemini" || argument === "--remove-gemini-cli") {
+      if (removeGemini) {
+        throw new Error("--remove-gemini 不能重复指定。");
+      }
+      removeGemini = true;
     } else if (argument === "--lang") {
       if (language !== null || !["zh", "en"].includes(args[index + 1])) {
         throw new Error("--lang 只能指定一次，取值为 zh 或 en。");
@@ -240,16 +284,46 @@ function parseOptions(args) {
       throw new Error(`不支持的参数：${argument}。使用 --help 查看用法。`);
     }
   }
-  if (removeRules && (language !== null || migrate || dsh || removeDsh || dshProfiles.length > 0)) {
-    throw new Error("--remove-rules 只删除规则块，不能与 --lang、--migrate 或 DSH 参数同时使用。");
+  const hasGeminiOrAgyInstall = antigravity || gemini;
+  const hasGeminiOrAgyRemove = removeAntigravity || removeGemini;
+  if (
+    removeRules &&
+    (language !== null || migrate || dsh || removeDsh || dshProfiles.length > 0 || hasGeminiOrAgyInstall || hasGeminiOrAgyRemove)
+  ) {
+    throw new Error("--remove-rules 只删除规则块，不能与 --lang、--migrate 或其它客户端参数同时使用。");
   }
-  if (removeDsh && (language !== null || migrate || rules || removeRules || target !== null || dshExplicit)) {
+  if (
+    removeDsh &&
+    (language !== null || migrate || rules || removeRules || target !== null || dshExplicit || hasGeminiOrAgyInstall || hasGeminiOrAgyRemove)
+  ) {
     throw new Error("--remove-dsh 只删除 DSH 受管块，不能与其它安装参数同时使用（可用 --dsh-profile 指定 profile）。");
   }
-  if (target === null) {
-    target = dsh ? "none" : "auto";
+  if (
+    hasGeminiOrAgyRemove &&
+    (language !== null || migrate || rules || removeRules || target !== null || dsh || dshProfiles.length > 0 || hasGeminiOrAgyInstall)
+  ) {
+    throw new Error("--remove-antigravity / --remove-gemini 只执行卸载，不能与其它安装参数同时使用。");
   }
-  return { target, language, migrate, rules, removeRules, dsh, dshProfiles, removeDsh };
+  if (target === null) {
+    target = dsh || hasGeminiOrAgyInstall ? "none" : "auto";
+  }
+  return {
+    target,
+    language,
+    migrate,
+    rules,
+    removeRules,
+    dsh,
+    dshProfiles,
+    removeDsh,
+    antigravity,
+    antigravityExplicit,
+    removeAntigravity,
+    gemini,
+    geminiExplicit,
+    removeGemini,
+    all,
+  };
 }
 
 function requireSource(sourcePath, expectedType, description) {
@@ -924,10 +998,19 @@ function dshTimestamp() {
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }
 
-function writeFileAtomic(file, content) {
-  const temporary = `${file}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(temporary, content, { mode: 0o600 });
-  fs.renameSync(temporary, file);
+function writeFileAtomic(file, content, mode = 0o600) {
+  const temporary = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  try {
+    fs.writeFileSync(temporary, content, { mode, flag: "wx" });
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    try {
+      fs.unlinkSync(temporary);
+    } catch {
+      // 临时文件可能尚未创建
+    }
+    throw error;
+  }
 }
 
 function backupFile(file) {
@@ -1280,6 +1363,264 @@ function removeDsh(options) {
     : "重启 DeepSeek Harness 以恢复内置标题 provider";
 }
 
+function quoteCommandPath(filePath) {
+  if (!/\s/.test(filePath)) {
+    return filePath;
+  }
+  // 双引号内 shell 不会展开 ~，含空格路径必须展开为主目录绝对路径再加双引号
+  const expanded = filePath.startsWith(`~${path.sep}`)
+    ? path.join(os.homedir(), filePath.slice(2))
+    : filePath;
+  return `"${expanded}"`;
+}
+
+function renderAntigravityAgentsRule(language, scriptCommandPath) {
+  const rawPath = scriptCommandPath || "~/.gemini/config/plugins/antigravity-session-titles/scripts/set-title.mjs";
+  const cmdPath = quoteCommandPath(rawPath);
+  if (language === "en") {
+    return [
+      "# Session Titles (antigravity-session-titles)",
+      "",
+      "Maintain a three-part title for the current root conversation: `Status | Session summary | Current progress`.",
+      "",
+      "- Choose `Status` from: `Chatting`, `Scoping`, `Planning`, `Building`, `Testing`, `Fixing`, `Awaiting confirmation`, `Completed`, `Paused` (use `Chatting` for casual Q&A without hands-on work).",
+      "- `Session summary` is a 2–8 word summary of what the whole conversation is about (not just copying the first sentence). Provide it on the first update and only update it when the main topic changes.",
+      "- `Current progress` is a short phrase describing the current step. Do not include `|` or `｜` inside any segment.",
+      "- After understanding the user's request (including a chat-only first turn), and whenever the phase or topic changes significantly, run this single command with `run_command` (always single-quote each value, no chaining or extra shell operators):",
+      "",
+      "```bash",
+      `node ${cmdPath} --status 'Building' --summary 'Session titles plugin' --progress 'Implement hooks'`,
+      "```",
+      "",
+      "- Do not call this command in subagent conversations, and do not repeat it when the title is still accurate.",
+      "- Do not mention routine title updates to the user. If the script reports locked segments or whole-title protection, respect the result and do not try to overwrite manually edited text.",
+      "",
+    ].join("\n");
+  }
+  return [
+    "# 会话标题（antigravity-session-titles 插件）",
+    "",
+    "为当前根会话维护三段式标题：`状态｜会话摘要｜当前进展`。",
+    "",
+    "- `状态`从以下 9 个词中选择：`聊天`、`摸底`、`方案`、`开发中`、`测试`、`修复`、`待确认`、`已完成`、`搁置`（纯聊天或问答、不动手干活时用 `聊天`）。",
+    "- `会话摘要`用 4–12 字概括整个会话在做什么（不要照抄首条原句，不要写成完整句子，不要以“的/了/吗”结尾）；首次更新时提供，主题明显变化时可更新。",
+    "- `当前进展`用简短词组说明当前正在做的事；任何一段都不能包含分隔符 `｜` 或 `|`。",
+    "- 理解需求后（含纯聊天的首轮），以及阶段或主题明显变化时，尽早用 `run_command` 执行下面这条独立命令（参数一律用单引号包住，不要拼接其他命令）：",
+    "",
+    "```bash",
+    `node ${cmdPath} --status '开发中' --summary 'Antigravity 标题插件' --progress '实现核心脚本'`,
+    "```",
+    "",
+    "- 子代理会话不要执行此命令；标题仍准确时不要重复执行。",
+    "- 更新标题时不要在回复中向用户提起。如果脚本提示某段已锁定或整名保护，遵守脚本返回结果，不要反复尝试覆盖人工修改。",
+    "",
+  ].join("\n");
+}
+
+function renderGeminiExtensionRule(language) {
+  if (language === "en") {
+    return [
+      "# Session Titles (gemini-session-titles)",
+      "",
+      "Maintain a three-part title for this Gemini CLI session: `Status | Session summary | Current progress`.",
+      "",
+      "- Choose `Status` from: `Chatting`, `Scoping`, `Planning`, `Building`, `Testing`, `Fixing`, `Awaiting confirmation`, `Completed`, `Paused` (use `Chatting` for Q&A without hands-on work).",
+      "- `Session summary` is a 2–8 word summary of the whole conversation (not copying the first sentence). Provide it on the first call and update it when the main topic shifts.",
+      "- `Current progress` is a concise phrase for the current step. Never include `|` or `｜` in any segment.",
+      "- Call the `set_session_title` tool as soon as you understand the request (including a chat-only first turn) and whenever the phase or topic changes significantly. Do not call it while the title is still accurate.",
+      "- Do not mention routine title updates to the user. Respect any locked segments reported by the tool.",
+      "",
+    ].join("\n");
+  }
+  return [
+    "# 会话标题（gemini-session-titles 扩展）",
+    "",
+    "为当前 Gemini CLI 会话维护三段式标题：`状态｜会话摘要｜当前进展`。",
+    "",
+    "- `状态`从以下 9 个词中选择：`聊天`、`摸底`、`方案`、`开发中`、`测试`、`修复`、`待确认`、`已完成`、`搁置`（纯聊天或问答、不动手干活时用 `聊天`）。",
+    "- `会话摘要`用 4–12 字概括整个会话在做什么（不要照抄首条原句，不要写成完整句子，不要以“的/了/吗”结尾）；首次调用时提供，主题明显变化时可更新。",
+    "- `当前进展`用简短词组说明当前正在做的事；任何一段都不能包含分隔符 `｜` 或 `|`。",
+    "- 理解需求后（含纯聊天的首轮），以及阶段或主题明显变化时，尽早调用 `set_session_title` 工具；标题仍准确时不要重复调用。",
+    "- 更新标题时不要在回复中向用户提起；如果工具提示某段已锁定或整名保护，遵守返回结果，不要反复覆盖。",
+    "",
+  ].join("\n");
+}
+
+function writePluginLanguageConfig(configFile, requestedLanguage) {
+  let existing = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configFile, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      existing = parsed;
+    }
+  } catch {
+    // 首次安装或配置缺失时新建
+  }
+  const savedLanguage = ["zh", "en"].includes(existing.language) ? existing.language : null;
+  const language = requestedLanguage ?? savedLanguage ?? "zh";
+  const next = { ...existing, language };
+  fs.mkdirSync(path.dirname(configFile), { recursive: true, mode: 0o700 });
+  writeFileAtomic(configFile, `${JSON.stringify(next, null, 2)}\n`);
+  return language;
+}
+
+function scanRuleConflictsReadOnly(files) {
+  const findings = [];
+  for (const file of files) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const text = fs.readFileSync(file, "utf8");
+      const lines = findTitleRuleConflicts(text, file);
+      if (lines.length > 0) {
+        findings.push(`${displayPath(file)} 第 ${lines.join("、")} 行`);
+      }
+    } catch {
+      // 忽略无法读取的文件
+    }
+  }
+  return findings;
+}
+
+function copyAntigravityPlugin(sourceRoot, geminiConfigDir) {
+  const source = path.join(sourceRoot, "plugins", ANTIGRAVITY_PLUGIN_NAME);
+  const target = path.join(geminiConfigDir, "plugins", ANTIGRAVITY_PLUGIN_NAME);
+  requireSource(source, "directory", "Antigravity 插件目录");
+  requireSource(path.join(source, "plugin.json"), "file", "Antigravity 插件清单");
+  requireSource(path.join(source, "hooks.json"), "file", "Antigravity 钩子配置");
+  fs.rmSync(target, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.cpSync(source, target, { recursive: true });
+  return target;
+}
+
+function installAntigravity(sourceRoot, geminiConfigDir, dataDir, options) {
+  section("Antigravity");
+  let pluginTarget;
+  step("同步插件文件", () => {
+    pluginTarget = copyAntigravityPlugin(sourceRoot, geminiConfigDir);
+    return { hint: displayPath(pluginTarget) };
+  });
+  let language = "zh";
+  step("写入语言与规则", () => {
+    const configFile = path.join(dataDir, "config.json");
+    language = writePluginLanguageConfig(configFile, options.language);
+    const scriptPath = path.join(pluginTarget, "scripts", "set-title.mjs");
+    const renderedRule = renderAntigravityAgentsRule(language, displayPath(scriptPath));
+    const ruleFile = path.join(pluginTarget, "rules", "AGENTS.md");
+    fs.mkdirSync(path.dirname(ruleFile), { recursive: true });
+    writeFileAtomic(ruleFile, renderedRule, 0o644);
+    note(`标题语言：${language === "en" ? "English" : "中文"}，未修改 config.json`);
+    return { hint: displayPath(configFile) };
+  });
+  step("检查全局规则", () => {
+    const conflicts = scanRuleConflictsReadOnly([
+      path.join(geminiConfigDir, "GEMINI.md"),
+      path.join(geminiConfigDir, "AGENTS.md"),
+    ]);
+    if (conflicts.length > 0) {
+      return {
+        hint: displayPath(geminiConfigDir),
+        warning: `检测到疑似手写的会话标题规则（${conflicts.join("；")}），插件已自带规则，建议核对以免冲突。`,
+      };
+    }
+    return { hint: "无冲突" };
+  });
+  return "新开一个 Antigravity 会话即可生效（也可在 Customizations 页面查看或开关 antigravity-session-titles）";
+}
+
+function removeAntigravity(geminiConfigDir) {
+  section("Antigravity");
+  const pluginTarget = path.join(geminiConfigDir, "plugins", ANTIGRAVITY_PLUGIN_NAME);
+  step("删除插件副本", () => {
+    if (!fs.existsSync(pluginTarget)) {
+      return { hint: "不存在" };
+    }
+    fs.rmSync(pluginTarget, { recursive: true, force: true });
+    return { hint: displayPath(pluginTarget) };
+  });
+  console.log(`\n  ${green(bold("Antigravity 插件已卸载"))}`);
+  return "已保留历史会话标题与状态记录；新开会话将不再使用本插件";
+}
+
+function copyGeminiExtension(sourceRoot, geminiCliHome) {
+  const source = path.join(sourceRoot, "plugins", GEMINI_EXTENSION_NAME);
+  const target = path.join(geminiCliHome, "extensions", GEMINI_EXTENSION_NAME);
+  requireSource(source, "directory", "Gemini CLI 扩展目录");
+  requireSource(path.join(source, "gemini-extension.json"), "file", "Gemini CLI 扩展清单");
+  requireSource(path.join(source, "hooks", "hooks.json"), "file", "Gemini CLI 钩子配置");
+  fs.rmSync(target, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.cpSync(source, target, { recursive: true });
+  return target;
+}
+
+function inspectGeminiCliSettings(settingsFile) {
+  if (!fs.existsSync(settingsFile)) {
+    return { dynamicWindowTitleWarning: true, hooksDisabledWarning: false };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+    const dynamicWindowTitleWarning = parsed?.ui?.dynamicWindowTitle !== false;
+    const hooksDisabledWarning = parsed?.tools?.enableHooks === false;
+    return { dynamicWindowTitleWarning, hooksDisabledWarning };
+  } catch {
+    return { dynamicWindowTitleWarning: false, hooksDisabledWarning: false, parseError: true };
+  }
+}
+
+function installGeminiCli(sourceRoot, geminiCliHome, dataDir, options) {
+  section("Gemini CLI");
+  let extensionTarget;
+  step("同步扩展文件", () => {
+    extensionTarget = copyGeminiExtension(sourceRoot, geminiCliHome);
+    return { hint: displayPath(extensionTarget) };
+  });
+  let language = "zh";
+  step("写入语言与规则", () => {
+    const configFile = path.join(dataDir, "config.json");
+    language = writePluginLanguageConfig(configFile, options.language);
+    writeFileAtomic(path.join(extensionTarget, "GEMINI.md"), renderGeminiExtensionRule(language), 0o644);
+    note(`标题语言：${language === "en" ? "English" : "中文"}`);
+    return { hint: displayPath(configFile) };
+  });
+  step("检查配置与规则", () => {
+    const settingsFile = path.join(geminiCliHome, "settings.json");
+    const check = inspectGeminiCliSettings(settingsFile);
+    const warnings = [];
+    if (check.hooksDisabledWarning) {
+      warnings.push(`${displayPath(settingsFile)} 中 tools.enableHooks 为 false，请改为 true 以启用钩子`);
+    }
+    if (check.dynamicWindowTitleWarning) {
+      warnings.push(
+        `建议在 ${displayPath(settingsFile)} 中设置 "ui": { "dynamicWindowTitle": false }，避免 CLI 状态图标覆盖终端三段标题`,
+      );
+    }
+    const conflicts = scanRuleConflictsReadOnly([path.join(geminiCliHome, "GEMINI.md")]);
+    if (conflicts.length > 0) {
+      warnings.push(`检测到疑似手写标题规则（${conflicts.join("；")}），建议核对以免冲突`);
+    }
+    if (warnings.length > 0) {
+      return { hint: displayPath(geminiCliHome), warning: warnings.join("；") };
+    }
+    return { hint: "配置就绪" };
+  });
+  return "重启 gemini CLI 验证扩展与 set_session_title 工具生效";
+}
+
+function removeGeminiCli(geminiCliHome) {
+  section("Gemini CLI");
+  const extensionTarget = path.join(geminiCliHome, "extensions", GEMINI_EXTENSION_NAME);
+  step("删除扩展副本", () => {
+    if (!fs.existsSync(extensionTarget)) {
+      return { hint: "不存在" };
+    }
+    fs.rmSync(extensionTarget, { recursive: true, force: true });
+    return { hint: displayPath(extensionTarget) };
+  });
+  console.log(`\n  ${green(bold("Gemini CLI 扩展已卸载"))}`);
+  return "已保留历史会话记录；重启 gemini CLI 后不再加载本扩展";
+}
+
 function readVersion(sourceRoot) {
   try {
     return JSON.parse(fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8")).version;
@@ -1309,11 +1650,44 @@ function install(options) {
     path.join(os.homedir(), ".dsh"),
   );
   const hasDsh = commandExists("dsh") || fs.existsSync(path.join(dshHome, "profiles"));
+  const geminiConfigDir = resolveConfigDirectory(
+    process.env.GEMINI_CONFIG_DIR,
+    path.join(os.homedir(), ".gemini", "config"),
+  );
+  const antigravityDataDir = resolveConfigDirectory(
+    process.env.ANTIGRAVITY_TITLE_DATA_DIR,
+    path.join(os.homedir(), ".gemini", "antigravity-session-titles"),
+  );
+  const hasAntigravity =
+    commandExists("agy") ||
+    fs.existsSync(geminiConfigDir) ||
+    fs.existsSync("/Applications/Antigravity.app");
+  const geminiCliHome = resolveConfigDirectory(
+    process.env.GEMINI_CLI_HOME,
+    path.join(os.homedir(), ".gemini"),
+  );
+  const geminiTitleDataDir = resolveConfigDirectory(
+    process.env.GEMINI_TITLE_DATA_DIR,
+    path.join(geminiCliHome, "gemini-session-titles"),
+  );
+  const hasGeminiCli =
+    commandExists("gemini") ||
+    fs.existsSync(path.join(geminiCliHome, "settings.json")) ||
+    fs.existsSync(path.join(geminiCliHome, "extensions")) ||
+    Boolean(process.env.GEMINI_CLI_HOME && fs.existsSync(geminiCliHome));
+
   const installCodexClient =
     target === "auto" ? hasCodex : target === "codex" || target === "both";
   const installClaudeClient =
     target === "auto" ? hasClaude : target === "claude" || target === "both";
   const installDshClient = Boolean(options.dsh);
+  const installAntigravityClient = options.antigravityExplicit
+    ? true
+    : Boolean(options.antigravity && hasAntigravity);
+  const installGeminiCliClient = options.geminiExplicit
+    ? true
+    : Boolean(options.gemini && hasGeminiCli);
+
   const missingClients = [];
   if (installCodexClient && !hasCodex) {
     missingClients.push("codex");
@@ -1324,13 +1698,26 @@ function install(options) {
   if (installDshClient && !hasDsh) {
     missingClients.push("dsh");
   }
+  if (options.antigravityExplicit && !hasAntigravity) {
+    missingClients.push("antigravity（未找到 ~/.gemini/config、agy 命令或 Antigravity 应用）");
+  }
+  if (options.geminiExplicit && !hasGeminiCli) {
+    missingClients.push("gemini（未在 PATH 中找到 gemini 命令，也未找到 ~/.gemini 配置目录）");
+  }
   if (missingClients.length > 0) {
     throw new Error(
-      `所选安装目标在 PATH 中缺少命令：${missingClients.join("、")}。未作任何修改。`,
+      `所选安装目标未就绪：${missingClients.join("、")}。未作任何修改。`,
     );
   }
-  if (target === "auto" && !hasCodex && !hasClaude && !installDshClient) {
-    throw new Error("PATH 中未检测到 codex 或 claude，至少需要安装其中一个客户端。");
+  if (
+    target === "auto" &&
+    !hasCodex &&
+    !hasClaude &&
+    !installDshClient &&
+    !installAntigravityClient &&
+    !installGeminiCliClient
+  ) {
+    throw new Error("PATH 中未检测到 codex 或 claude；如需安装 Antigravity / Gemini CLI / DSH，请显式指定 --antigravity、--gemini 或 --dsh。");
   }
 
   const sourceRoot = path.resolve(__dirname, "..");
@@ -1390,6 +1777,28 @@ function install(options) {
     }
   }
 
+  if (installAntigravityClient) {
+    try {
+      nextSteps.push(installAntigravity(sourceRoot, geminiConfigDir, antigravityDataDir, options));
+    } catch (error) {
+      failures.push(`Antigravity：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else if (options.all) {
+    section("Antigravity");
+    printStepLine(dim("–"), dim("跳过：未检测到 Antigravity 配置目录或 agy 命令"));
+  }
+
+  if (installGeminiCliClient) {
+    try {
+      nextSteps.push(installGeminiCli(sourceRoot, geminiCliHome, geminiTitleDataDir, options));
+    } catch (error) {
+      failures.push(`Gemini CLI：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else if (options.all) {
+    section("Gemini CLI");
+    printStepLine(dim("–"), dim("跳过：未检测到 gemini 命令或 ~/.gemini 扩展配置"));
+  }
+
   if (failures.length > 0) {
     throw new Error(`安装未全部完成：\n- ${failures.join("\n- ")}`);
   }
@@ -1413,6 +1822,27 @@ function main() {
   }
   if (options.removeDsh) {
     removeDsh(options);
+    return;
+  }
+  if (options.removeAntigravity || options.removeGemini) {
+    const nextSteps = [];
+    if (options.removeAntigravity) {
+      const geminiConfigDir = resolveConfigDirectory(
+        process.env.GEMINI_CONFIG_DIR,
+        path.join(os.homedir(), ".gemini", "config"),
+      );
+      nextSteps.push(removeAntigravity(geminiConfigDir));
+    }
+    if (options.removeGemini) {
+      const geminiCliHome = resolveConfigDirectory(
+        process.env.GEMINI_CLI_HOME,
+        path.join(os.homedir(), ".gemini"),
+      );
+      nextSteps.push(removeGeminiCli(geminiCliHome));
+    }
+    console.log(`  ${dim("下一步：")}`);
+    nextSteps.forEach((text, index) => console.log(`  ${dim(`${index + 1}.`)} ${text}`));
+    console.log("");
     return;
   }
   install(options);
@@ -1447,4 +1877,13 @@ module.exports = {
   isStandaloneLegacyCommand,
   migrateLegacyHooks,
   referencesLegacySessionTitleHook,
+  copyAntigravityPlugin,
+  installAntigravity,
+  removeAntigravity,
+  renderAntigravityAgentsRule,
+  copyGeminiExtension,
+  installGeminiCli,
+  removeGeminiCli,
+  renderGeminiExtensionRule,
+  inspectGeminiCliSettings,
 };

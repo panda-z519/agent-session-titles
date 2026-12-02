@@ -9,7 +9,7 @@ import { MESSAGES } from "./messages.mjs";
 import { readPluginConfig, resolveDataDir, updateSessionTitle } from "./state.mjs";
 
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "gemini-session-titles", version: "0.8.1" };
+const SERVER_INFO = { name: "gemini-session-titles", version: "0.8.2" };
 
 export function buildToolDefinition(language) {
   const text = MESSAGES[language] ?? MESSAGES.zh;

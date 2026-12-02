@@ -7,6 +7,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MESSAGES } from "./messages.mjs";
 import {
+  cleanupStaleStates,
   createEmptyState,
   ensureFallbackTitle,
   isValidSessionId,
@@ -39,6 +40,7 @@ export async function handleGeminiHook(payload, env = process.env) {
   const file = stateFilePath(dataDir, sessionId);
 
   if (eventName === "SessionStart") {
+    cleanupStaleStates(dataDir, sessionId);
     await recordActiveSession(dataDir, { sessionId, cwd, transcriptPath });
     let state = await withSessionLock(file, async () => {
       let current = loadState(file, sessionId, {

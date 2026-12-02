@@ -21,6 +21,40 @@ export const STATUSES = {
   ],
 };
 
+// 仅做零歧义词形变体归一化（如「测试中」→「测试」），绝不映射有歧义词。
+export const STATUS_ALIASES = {
+  zh: {
+    聊天中: "聊天",
+    摸底中: "摸底",
+    方案中: "方案",
+    开发: "开发中",
+    测试中: "测试",
+    修复中: "修复",
+    待确认中: "待确认",
+    等待确认: "待确认",
+    完成: "已完成",
+    已完结: "已完成",
+    搁置中: "搁置",
+  },
+  en: {
+    chat: "Chatting",
+    scope: "Scoping",
+    plan: "Planning",
+    build: "Building",
+    test: "Testing",
+    fix: "Fixing",
+    "waiting for confirmation": "Awaiting confirmation",
+    done: "Completed",
+    complete: "Completed",
+    finished: "Completed",
+    pause: "Paused",
+  },
+};
+
+// 仅匹配带明确机器报错格式特征的文本，避免误杀「error handling 方案」「invalid token 提示」等正常需求。
+const ERROR_LOG_PATTERN =
+  /^(?:(?:type|syntax|reference|range)?error|exception|fatal|panic)\s*:|^traceback\s*\(|^uncaught\s+\w*error\b|^invalid\s+[a-z0-9_-]+\s+name\b|^failed\s+to\s+[a-z0-9_.-]+:/iu;
+
 export const SEPARATORS = { zh: "｜", en: " | " };
 
 export const DEFAULT_MAX_BYTES = 96;
@@ -111,14 +145,19 @@ export function formatTitle(parts, language) {
   return normalized.join(separator);
 }
 
-/** 校验状态词；返回规范化后的状态或 null。 */
+/** 校验状态词（支持零歧义变体归一化）；返回规范化后的状态或 null。 */
 export function validateStatus(value, language) {
   const normalized = normalizeText(value);
   if (!normalized) {
     return null;
   }
   const list = STATUSES[language] ?? STATUSES.zh;
-  return list.includes(normalized) ? normalized : null;
+  if (list.includes(normalized)) {
+    return normalized;
+  }
+  const aliases = STATUS_ALIASES[language] ?? STATUS_ALIASES.zh;
+  const key = language === "en" ? normalized.toLowerCase() : normalized;
+  return aliases[key] ?? null;
 }
 
 const ZH_CLAUSE_SPLIT = /[，。；：！？、\n\r]/u;
@@ -190,8 +229,33 @@ const EN_LEADING_FILLERS = [
   /^how to\s+/i,
 ];
 
-const ZH_GENERIC = new Set(["任务", "问题", "方案", "项目", "会话", "标题", "工作", "需求", "实现", "兼容", "当前任务"]);
-const EN_GENERIC = new Set(["task", "issue", "problem", "work", "project", "session", "title", "current task"]);
+const ZH_GENERIC = new Set([
+  "任务",
+  "问题",
+  "方案",
+  "项目",
+  "会话",
+  "标题",
+  "工作",
+  "需求",
+  "实现",
+  "兼容",
+  "当前任务",
+  "使用",
+  "测试一下",
+  "测试一下效果",
+  "看看",
+]);
+const EN_GENERIC = new Set([
+  "task",
+  "issue",
+  "problem",
+  "work",
+  "project",
+  "session",
+  "title",
+  "current task",
+]);
 
 const SENSITIVE_PATTERN =
   /(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|passwd|secret|authorization\s*:|bearer\s+[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{8,}|密码|密钥|令牌|-----BEGIN [A-Z ]+PRIVATE KEY-----)/iu;
@@ -290,7 +354,13 @@ export function topicFromMessage(input, language, maxBytes) {
   if (clauses.length === 0) {
     return "";
   }
-  let clause = clauses.find((part) => !isPathLike(part)) ?? clauses[0];
+  let clause =
+    clauses.find((part) => !isPathLike(part) && !ERROR_LOG_PATTERN.test(part)) ??
+    clauses.find((part) => !isPathLike(part)) ??
+    clauses[0];
+  if (ERROR_LOG_PATTERN.test(clause)) {
+    return language === "en" ? "Error troubleshooting" : "报错排查";
+  }
   if (isPathLike(clause)) {
     const derived = pathTopic(clause);
     if (derived) {
@@ -438,12 +508,12 @@ export function fitTitle(parts, language, maxBytes = DEFAULT_MAX_BYTES) {
   if (total() > maxBytes) {
     const available =
       maxBytes - Buffer.byteLength(status, "utf8") - Buffer.byteLength(summary, "utf8") - 2 * separatorBytes;
-    progress = truncateUtf8(progress, available).trimEnd();
+    progress = truncateAtBoundary(progress, available, language) || truncateUtf8(progress, available).trimEnd();
   }
   if (total() > maxBytes) {
     const available =
       maxBytes - Buffer.byteLength(status, "utf8") - Buffer.byteLength(progress, "utf8") - 2 * separatorBytes;
-    summary = truncateUtf8(summary, available).trimEnd();
+    summary = truncateAtBoundary(summary, available, language) || truncateUtf8(summary, available).trimEnd();
   }
   if (total() > maxBytes) {
     const available =
@@ -540,6 +610,7 @@ export function mergeTitle({ currentTitle, locks = [], wholeProtected = false, a
     return { error: "progress" };
   }
 
+  const rawTitle = formatTitle([status, summary, progress], targetLanguage);
   const title = fitTitle([status, summary, progress], targetLanguage, maxBytes);
   if (!title) {
     return { error: "length" };
@@ -549,5 +620,6 @@ export function mergeTitle({ currentTitle, locks = [], wholeProtected = false, a
     parts: [status, summary, progress],
     language: targetLanguage,
     locked: lockedList.map((segment) => (segment === "initial_request" ? "summary" : segment)),
+    truncated: Boolean(rawTitle && title !== rawTitle),
   };
 }

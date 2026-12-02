@@ -14,6 +14,11 @@ from typing import Any
 
 
 REQUIRED_PERMISSION = "Edit(~/.cc-session-titles/**)"
+REQUIRED_PERMISSIONS = (
+    "Edit(~/.cc-session-titles/**)",
+    "Write(~/.cc-session-titles/**)",
+    "mcp__ccd_session_mgmt__set_session_title",
+)
 DEFAULT_LANGUAGE = "zh"
 VALID_LANGUAGES = {"zh", "en"}
 
@@ -78,10 +83,12 @@ def add_required_permission(settings: dict[str, Any]) -> bool:
             "settings.json 的 permissions.allow 必须是字符串数组，未作修改。"
         )
 
-    if REQUIRED_PERMISSION in allowed:
-        return False
-    allowed.append(REQUIRED_PERMISSION)
-    return True
+    added = False
+    for permission in REQUIRED_PERMISSIONS:
+        if permission not in allowed:
+            allowed.append(permission)
+            added = True
+    return added
 
 
 def next_backup_path(settings_file: Path) -> Path:
@@ -163,9 +170,9 @@ def run(requested_language: str | None = None) -> int:
             print(f"已备份 Claude 配置：{backup}")
 
         atomic_write(settings_file, settings)
-        print(f"已加入 Claude 用户权限：{REQUIRED_PERMISSION}")
+        print(f"已加入 Claude 用户权限：{'、'.join(REQUIRED_PERMISSIONS)}")
     else:
-        print(f"Claude 权限已存在：{REQUIRED_PERMISSION}")
+        print(f"Claude 权限已存在：{'、'.join(REQUIRED_PERMISSIONS)}")
 
     if language_changed:
         atomic_write(language_config_file, language_config)

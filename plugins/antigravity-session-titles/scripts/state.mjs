@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DEFAULT_MAX_BYTES, SEGMENTS, STATUSES, diffSegments, parseTitle } from "./title.mjs";
+export { cleanupStaleStates } from "./cleanup.mjs";
 
 export const STATE_VERSION = 1;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;

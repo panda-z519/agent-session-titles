@@ -420,3 +420,125 @@ test("Antigravity 并发调用不误锁段、非新会话不误开守卫、跨�
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("Antigravity SessionStart 跳过子代理、惰性清理陈旧/空状态并支持状态变体与截断提示", async () => {
+  const dataDir = makeTempDir("agy-cleanup-");
+  const rootConv = "conv-root-opt";
+  const server = await createMockConversationServer({
+    [rootConv]: {
+      id: rootConv,
+      metadata: {},
+      annotations: { title: "" },
+      state: { summary: "" },
+    },
+  });
+
+  try {
+    const { handleHookPayload } = await importScript(path.join(AGY_SCRIPTS, "hook.mjs"));
+    const { cleanupStaleStates } = await importScript(path.join(AGY_SCRIPTS, "state.mjs"));
+    const { executeSetTitle, parseCliArgs } = await importScript(path.join(AGY_SCRIPTS, "set-title.mjs"));
+    const env = {
+      ANTIGRAVITY_TITLE_DATA_DIR: dataDir,
+      ANTIGRAVITY_LS_ADDRESS: server.address,
+      ANTIGRAVITY_CSRF_TOKEN: "tok-opt",
+      ANTIGRAVITY_CONVERSATION_ID: rootConv,
+    };
+
+    // 1. 子代理 SessionStart 不应生成垃圾状态文件
+    await handleHookPayload(
+      {
+        hookEventName: "SessionStart",
+        conversationId: "conv-sub-1",
+        parentConversationId: rootConv,
+      },
+      env,
+    );
+    await handleHookPayload(
+      {
+        hookEventName: "SessionStart",
+        conversationId: "conv-sub-2",
+        isSubagent: true,
+      },
+      env,
+    );
+    assert.equal(fs.existsSync(path.join(dataDir, "state", "conv-sub-1.json")), false);
+    assert.equal(fs.existsSync(path.join(dataDir, "state", "conv-sub-2.json")), false);
+
+    // 2. 构造超过 7 天的空状态和超过 30 天的旧状态，以及近期正常状态
+    const stateDir = path.join(dataDir, "state");
+    fs.mkdirSync(stateDir, { recursive: true });
+    const oldEmpty = path.join(stateDir, "old-empty.json");
+    const oldDone = path.join(stateDir, "old-done.json");
+    const freshDone = path.join(stateDir, "fresh-done.json");
+    fs.writeFileSync(oldEmpty, JSON.stringify({ version: 1, conversation_id: "old-empty", last_applied_title: null }));
+    fs.writeFileSync(oldDone, JSON.stringify({ version: 1, conversation_id: "old-done", last_applied_title: "已完成｜旧｜完" }));
+    fs.writeFileSync(freshDone, JSON.stringify({ version: 1, conversation_id: "fresh-done", last_applied_title: "已完成｜新｜完" }));
+    const now = Date.now();
+    const tenDaysAgo = new Date(now - 10 * 24 * 60 * 60 * 1000);
+    const fortyDaysAgo = new Date(now - 40 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(oldEmpty, tenDaysAgo, tenDaysAgo);
+    fs.utimesSync(oldDone, fortyDaysAgo, fortyDaysAgo);
+
+    const removed = cleanupStaleStates(dataDir, rootConv, { nowMs: now, force: true });
+    assert.equal(removed, 2);
+    assert.equal(fs.existsSync(oldEmpty), false);
+    assert.equal(fs.existsSync(oldDone), false);
+    assert.equal(fs.existsSync(freshDone), true);
+
+    // 3. 零歧义状态变体（「测试中」→「测试」）及超长截断提醒
+    const res = await executeSetTitle({
+      args: parseCliArgs([
+        "--status",
+        "测试中",
+        "--summary",
+        "代理测试失败与窗口聚合排查专项任务",
+        "--progress",
+        "已经定位到全部根因并且完成了全链路回归验证与验收",
+      ]),
+      env,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.changed, true);
+    assert.ok(res.title.startsWith("测试｜"));
+    assert.equal(res.truncated, true);
+    assert.match(res.message, /截断/);
+  } finally {
+    await server.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("跨端契约：Antigravity 与 Gemini 的 cleanup.mjs 保持完全同步，五端 STATUS_ALIASES 完全一致", async () => {
+  const agyCleanup = fs.readFileSync(path.join(AGY_SCRIPTS, "cleanup.mjs"), "utf8");
+  const geminiCleanup = fs.readFileSync(path.join(GEMINI_SCRIPTS, "cleanup.mjs"), "utf8");
+  assert.equal(agyCleanup, geminiCleanup);
+
+  const agyTitle = await importScript(path.join(AGY_SCRIPTS, "title.mjs"));
+  const geminiTitle = await importScript(path.join(GEMINI_SCRIPTS, "title.mjs"));
+  const dshTitle = await importScript(
+    path.join(REPO_ROOT, "plugins", "dsh-session-titles", "lib", "title.js"),
+  );
+  assert.deepEqual(agyTitle.STATUS_ALIASES, geminiTitle.STATUS_ALIASES);
+  assert.deepEqual(agyTitle.STATUS_ALIASES, dshTitle.STATUS_ALIASES);
+
+  const pyProbe = spawnSync(
+    "python3",
+    [
+      "-c",
+      [
+        "import json, sys",
+        `sys.path.insert(0, ${JSON.stringify(path.join(REPO_ROOT, "claude-marketplace", "plugins", "claude-session-titles", "hooks"))})`,
+        "import title_rules as claude_rules",
+        "sys.modules.pop('title_rules', None)",
+        `sys.path.insert(0, ${JSON.stringify(path.join(REPO_ROOT, "plugins", "codex-session-titles", "hooks"))})`,
+        "import title_rules as codex_rules",
+        "print(json.dumps({'claude': claude_rules.STATUS_ALIASES, 'codex': codex_rules.STATUS_ALIASES}, ensure_ascii=False))",
+      ].join("; "),
+    ],
+    { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } },
+  );
+  assert.equal(pyProbe.status, 0, pyProbe.stderr);
+  const parsed = JSON.parse(pyProbe.stdout);
+  assert.deepEqual(parsed.claude, agyTitle.STATUS_ALIASES);
+  assert.deepEqual(parsed.codex, agyTitle.STATUS_ALIASES);
+});

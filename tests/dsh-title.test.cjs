@@ -303,3 +303,41 @@ test("firstUserMessage 优先使用 titleInput 投影", async () => {
   };
   assert.equal(firstUserMessage(ctx, session), "来自 titleInput 投影");
 });
+
+test("validateStatus 支持零歧义词形变体并继续拒绝有歧义词", async () => {
+  const { validateStatus } = await titlePromise;
+  assert.equal(validateStatus("测试中", "zh"), "测试");
+  assert.equal(validateStatus("修复中", "zh"), "修复");
+  assert.equal(validateStatus("完成", "zh"), "已完成");
+  assert.equal(validateStatus("done", "en"), "Completed");
+  assert.equal(validateStatus("进行中", "zh"), null);
+  assert.equal(validateStatus("处理中", "zh"), null);
+});
+
+test("topicFromMessage 过滤报错原文与无意义短词，保留打招呼与自然语言需求，mergeTitle 报告字节截断", async () => {
+  const { topicFromMessage, mergeTitle } = await titlePromise;
+  assert.equal(
+    topicFromMessage('invalid skill name "头脑风暴" (must be kebab-case)', "zh", 80),
+    "报错排查",
+  );
+  assert.equal(topicFromMessage("SyntaxError: unexpected token", "zh", 80), "报错排查");
+  assert.equal(topicFromMessage("使用", "zh", 80), "当前任务");
+  // 不应误杀打招呼或以英文 error/invalid 开头的自然语言需求
+  assert.equal(topicFromMessage("你好", "zh", 80), "你好");
+  assert.notEqual(topicFromMessage("error handling 方案设计", "zh", 80), "报错排查");
+  assert.notEqual(topicFromMessage("invalid token 登录页提示优化", "zh", 80), "报错排查");
+
+  const merged = mergeTitle({
+    current: undefined,
+    state: { lastAuto: null, locks: [], whole: false },
+    args: {
+      status: "方案",
+      summary: "代理测试失败与窗口聚合排查",
+      progress: "已定位根因并给出完整修复方案与验证步骤",
+    },
+    language: "zh",
+    maxBytes: 80,
+  });
+  assert.equal(merged.truncated, true);
+  assert.ok(Buffer.byteLength(merged.title, "utf8") <= 80);
+});

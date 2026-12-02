@@ -12,6 +12,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -527,6 +528,104 @@ class SessionTitleStateTests(unittest.TestCase):
         self.assertIn("thread/name/set", [method for method, _ in server.calls])
         self.assertEqual(self.get_name(session_id), "修复｜会话标题自动化｜服务端失败时兜底")
         self.assertFalse(self.title_path(session_id).exists())
+
+    def test_trailing_space_in_db_and_truncation_never_deadlocks_cas(self) -> None:
+        # 复现真实会话 01a2112f：数据库存了截断带尾空格的 60 字符名，不能触发 name_conflict 死锁
+        session_id = "trailing-space-cas"
+        db_name_with_trailing_space = (
+            "待确认｜测试生产企业群关联不一致并迁移 V67 至 V69 后推送 dev｜迁移和主线合并已核实，等待确认生产流水线第 "
+        )
+        self.add_thread(session_id, db_name_with_trailing_space)
+        self.title_dir.mkdir(parents=True, exist_ok=True)
+        state_file = self.title_dir / f"{session_id}.state.json"
+        state_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "session_id": session_id,
+                    "phase": "managed",
+                    "origin": "startup",
+                    "candidate_name": db_name_with_trailing_space.strip(),
+                    "initial_observations": 0,
+                    "empty_stop_count": 0,
+                    "last_applied_name": db_name_with_trailing_space.strip(),
+                    "segment_protection_active": True,
+                    "locked_segments": ["initial_request"],
+                    "initial_takeover_pending": False,
+                    "auto_name_guard": False,
+                    "pending_update": None,
+                    "last_result": "updated",
+                    "last_error": None,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        self.write_title(
+            session_id,
+            "已完成｜测试生产企业群关联不一致并迁移 V67 至 V69 后推送 dev｜已完成现有证据验收，剩余真实场景待补",
+        )
+
+        self.run_hook("Stop", session_id)
+
+        state = self.read_state(session_id)
+        self.assertEqual(state["last_result"], "updated")
+        applied = self.get_name(session_id)
+        self.assertTrue(applied.startswith("已完成｜"))
+        self.assertLessEqual(len(applied), 60)
+        self.assertEqual(applied, applied.rstrip())
+
+    def test_status_alias_normalized_and_exec_skipped(self) -> None:
+        session_id = "alias-status"
+        self.add_thread(session_id, "App 初始标题")
+        self.run_hook("SessionStart", session_id, "startup")
+
+        self.write_title(session_id, "测试中｜会话标题自动化｜同义状态词归一化")
+        self.run_hook("PostToolUse", session_id)
+        self.assertEqual(self.get_name(session_id), "测试｜会话标题自动化｜同义状态词归一化")
+
+        # 无头 exec 会话应直接跳过，不创建状态文件
+        exec_id = "headless-exec-session"
+        exec_out = self.run_hook("SessionStart", exec_id, "exec")
+        self.assertEqual(exec_out, {})
+        self.assertFalse((self.title_dir / f"{exec_id}.state.json").exists())
+
+    def test_stale_and_empty_state_files_cleaned_lazily(self) -> None:
+        self.title_dir.mkdir(parents=True, exist_ok=True)
+        old_state = self.title_dir / "old-session.state.json"
+        old_state.write_text('{"version":1,"session_id":"old-session"}\n', encoding="utf-8")
+        old_mtime = time.time() - 35 * 24 * 60 * 60
+        os.utime(old_state, (old_mtime, old_mtime))
+
+        empty_state = self.title_dir / "empty-init.state.json"
+        empty_state.write_text(
+            '{"version":1,"session_id":"empty-init","phase":"initializing","last_applied_name":null}\n',
+            encoding="utf-8",
+        )
+        empty_mtime = time.time() - 10 * 24 * 60 * 60
+        os.utime(empty_state, (empty_mtime, empty_mtime))
+
+        config_file = self.title_dir / "config.json"
+        config_file.write_text('{"language":"zh"}\n', encoding="utf-8")
+        os.utime(config_file, (old_mtime, old_mtime))
+
+        # 活跃老会话：锁文件 mtime 35 天前，但 state.json 是今天，绝不能删掉它的锁文件
+        active_old_state = self.title_dir / "active-old.state.json"
+        active_old_lock = self.title_dir / ".active-old.lock"
+        active_old_state.write_text('{"version":1,"session_id":"active-old"}\n', encoding="utf-8")
+        active_old_lock.write_text("", encoding="utf-8")
+        os.utime(active_old_lock, (old_mtime, old_mtime))
+
+        active_id = "fresh-session"
+        self.add_thread(active_id, "新会话")
+        self.run_hook("SessionStart", active_id, "startup")
+
+        self.assertFalse(old_state.exists())
+        self.assertFalse(empty_state.exists())
+        self.assertTrue(config_file.exists())
+        self.assertTrue(active_old_state.exists())
+        self.assertTrue(active_old_lock.exists())
+        self.assertTrue((self.title_dir / f"{active_id}.state.json").exists())
 
 
 if __name__ == "__main__":

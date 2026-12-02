@@ -2,76 +2,60 @@
 """在 Codex 生命周期钩子中观察初始标题并同步状态文件。"""
 from __future__ import annotations
 
-import base64
 import fcntl
-import hashlib
 import json
 import os
 import re
-import socket
-import sqlite3
-import struct
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, TextIO
 
-DEFAULT_LANGUAGE = "zh"
-SUPPORTED_LANGUAGES = {"zh", "en"}
-VALID_STATUSES = {
-    "zh": {"聊天", "摸底", "方案", "开发中", "测试", "修复", "待确认", "已完成", "搁置"},
-    "en": {
-        "Chatting",
-        "Scoping",
-        "Planning",
-        "Building",
-        "Testing",
-        "Fixing",
-        "Awaiting confirmation",
-        "Completed",
-        "Paused",
-    },
-}
-STATUS_GUIDANCE = {
-    "zh": "状态从聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置中选择，"
-    "闲聊或问答、不需要动手干活时用「聊天」。",
-    "en": "Choose Status from Chatting, Scoping, Planning, Building, Testing, Fixing, "
-    "Awaiting confirmation, Completed, or Paused; use Chatting for casual conversation or "
-    "Q&A that needs no hands-on work. ",
-}
-# 上次写入被拒时提醒 Agent 改写，否则它不知道标题没生效
-INVALID_TITLE_FEEDBACK = {
-    "zh": "上次写入的标题格式或状态词不合规，未生效；请按上述格式和状态词重新写入。",
-    "en": " The last title written was rejected because its format or status word is "
-    "invalid; rewrite it using the format and status words above.",
-}
-TITLE_SEGMENTS = ("status", "initial_request", "progress")
-TITLE_SEPARATORS = {"zh": "｜", "en": " | "}
-PROJECTLESS_TITLES = {"zh": "摸底｜新会话", "en": "Scoping | New session"}
-NO_BRANCH_NAMES = {"zh": "无分支", "en": "no branch"}
-# 旧版曾给工作树会话加前缀；解析时仍去掉，兼容已有标题。
-WORKTREE_PREFIX_PATTERN = re.compile(r"^(?:(?:\[工作树\]|\[worktree\])\s*)+")
+# 同目录拆分子模块，关闭字节码写入避免在插件目录产生 __pycache__ 残留。
+sys.dont_write_bytecode = True
+
+from title_rules import (  # noqa: E402
+    DEFAULT_LANGUAGE,
+    NO_BRANCH_NAMES,
+    PHASE_INITIALIZING,
+    PHASE_MANAGED,
+    PHASE_RETRYABLE_ERROR,
+    PHASE_SOURCE_UNCONFIRMED,
+    PROJECTLESS_TITLES,
+    SUPPORTED_LANGUAGES,
+    TITLE_SEGMENTS,
+    automatic_status_is_valid,
+    context_for_state,
+    emit,
+    format_requested_title,
+    merge_protected_title,
+    parse_three_part_title,
+    protected_segments,
+)
+from transport import (  # noqa: E402
+    RESULT_IO_ERROR,
+    RESULT_NAME_CONFLICT,
+    RESULT_THREAD_NOT_READY,
+    RESULT_UPDATED,
+    compare_and_set_thread_name,
+    read_thread_info,
+    read_thread_name,
+)
+
 SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
-PHASE_INITIALIZING = "initializing"
-PHASE_MANAGED = "managed"
-PHASE_SOURCE_UNCONFIRMED = "source_unconfirmed"
-PHASE_RETRYABLE_ERROR = "retryable_error"
-RESULT_UPDATED = "updated"
-RESULT_THREAD_NOT_READY = "thread_not_ready"
-RESULT_NAME_CONFLICT = "name_conflict"
-RESULT_IO_ERROR = "io_error"
 RESULT_INITIAL_TITLE_PENDING = "initial_title_pending"
 RESULT_INITIAL_TITLE_STABLE = "initial_title_stable"
 RESULT_INITIAL_TITLE_TIMEOUT = "initial_title_timeout"
 INITIAL_EMPTY_STOP_LIMIT = 3
 SESSION_LOCK_TIMEOUT_SECONDS = 3.0
 SESSION_LOCK_POLL_SECONDS = 0.05
-APP_SERVER_TIMEOUT_SECONDS = 3.0
-APP_SERVER_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
-WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60
+STALE_STATE_TTL_SECONDS = 30 * 24 * 60 * 60
+EMPTY_STATE_TTL_SECONDS = 7 * 24 * 60 * 60
+SESSION_DATA_SUFFIXES = (".state.json", ".txt", ".applied")
 
 
 def read_language(config_file: Path) -> str:
@@ -103,222 +87,6 @@ def project_context(cwd: str, language: str) -> tuple[bool, str, str]:
     return True, project, branch
 
 
-def read_thread_name(database: Path, session_id: str) -> tuple[str, str]:
-    try:
-        database_uri = f"{database.resolve().as_uri()}?mode=rw"
-        with closing(sqlite3.connect(database_uri, uri=True, timeout=3)) as connection:
-            connection.execute("PRAGMA busy_timeout = 3000")
-            row = connection.execute(
-                "SELECT name FROM threads WHERE id = ? AND archived = 0",
-                (session_id,),
-            ).fetchone()
-        if row is None:
-            return RESULT_THREAD_NOT_READY, ""
-        return "ok", (row[0] or "").strip()
-    except sqlite3.Error:
-        return RESULT_IO_ERROR, ""
-
-
-class AppServerUnavailable(Exception):
-    """后台 app-server 不可用或返回异常，调用方改用 SQLite 兜底。"""
-
-
-class AppServerConnection:
-    """通过 Codex 控制套接字（Unix 域套接字上的 WebSocket）发送 JSON-RPC 的最小客户端。"""
-
-    def __init__(self, socket_path: Path, timeout: float) -> None:
-        self.deadline = time.monotonic() + timeout
-        self.buffer = b""
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            self.sock.settimeout(timeout)
-            self.sock.connect(str(socket_path))
-            self._handshake()
-        except BaseException:
-            self.sock.close()
-            raise
-
-    def close(self) -> None:
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-
-    def _recv_some(self) -> None:
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise AppServerUnavailable("timeout")
-        self.sock.settimeout(remaining)
-        chunk = self.sock.recv(65536)
-        if not chunk:
-            raise AppServerUnavailable("connection closed")
-        self.buffer += chunk
-
-    def _recv_exact(self, size: int) -> bytes:
-        while len(self.buffer) < size:
-            self._recv_some()
-        data, self.buffer = self.buffer[:size], self.buffer[size:]
-        return data
-
-    def _handshake(self) -> None:
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        self.sock.sendall(
-            (
-                "GET /rpc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
-                f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                "Sec-WebSocket-Version: 13\r\n\r\n"
-            ).encode("ascii")
-        )
-        while b"\r\n\r\n" not in self.buffer:
-            if len(self.buffer) > 65536:
-                raise AppServerUnavailable("handshake too large")
-            self._recv_some()
-        head, self.buffer = self.buffer.split(b"\r\n\r\n", 1)
-        if head.split(b"\r\n", 1)[0].split()[1:2] != [b"101"]:
-            raise AppServerUnavailable("handshake rejected")
-        accept = base64.b64encode(
-            hashlib.sha1((key + WEBSOCKET_GUID).encode("ascii")).digest()
-        )
-        if accept not in head:
-            raise AppServerUnavailable("handshake accept mismatch")
-
-    def _send_frame(self, opcode: int, payload: bytes) -> None:
-        mask = os.urandom(4)
-        size = len(payload)
-        if size < 126:
-            header = struct.pack("!BB", 0x80 | opcode, 0x80 | size)
-        elif size < 65536:
-            header = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, size)
-        else:
-            header = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, size)
-        masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-        self.sock.sendall(header + mask + masked)
-
-    def send(self, message: dict[str, Any]) -> None:
-        self._send_frame(0x1, json.dumps(message, ensure_ascii=False).encode("utf-8"))
-
-    def _read_message(self) -> bytes:
-        fragments: list[bytes] = []
-        while True:
-            first, second = self._recv_exact(2)
-            opcode = first & 0x0F
-            size = second & 0x7F
-            if size == 126:
-                size = struct.unpack("!H", self._recv_exact(2))[0]
-            elif size == 127:
-                size = struct.unpack("!Q", self._recv_exact(8))[0]
-            if size > APP_SERVER_MAX_MESSAGE_BYTES:
-                raise AppServerUnavailable("message too large")
-            mask = self._recv_exact(4) if second & 0x80 else b""
-            payload = self._recv_exact(size)
-            if mask:
-                payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-            if opcode == 0x8:
-                raise AppServerUnavailable("connection closed")
-            if opcode == 0x9:
-                self._send_frame(0xA, payload)
-                continue
-            if opcode in {0x1, 0x2, 0x0}:
-                fragments.append(payload)
-                if first & 0x80:
-                    return b"".join(fragments)
-
-    def request(self, request_id: int, method: str, params: dict[str, Any]) -> Any:
-        self.send({"id": request_id, "method": method, "params": params})
-        while True:
-            try:
-                message = json.loads(self._read_message().decode("utf-8"))
-            except (UnicodeError, json.JSONDecodeError) as error:
-                raise AppServerUnavailable("invalid message") from error
-            # 其他会话的广播通知会混在同一连接里，只认本请求的响应。
-            if not isinstance(message, dict) or message.get("id") != request_id:
-                continue
-            if "error" in message or "result" not in message:
-                raise AppServerUnavailable("request failed")
-            return message["result"]
-
-
-def set_thread_name_via_app_server(codex_home: Path, session_id: str, name: str) -> bool:
-    """经正在运行的后台 app-server 改名，使已打开的 CLI 窗口收到 ThreadNameUpdated 通知。"""
-    # 控制套接字通常是指向短路径的符号链接；先解析，避免超出 Unix 套接字路径长度上限。
-    socket_path = (codex_home / "app-server-control" / "app-server-control.sock").resolve()
-    if not socket_path.exists():
-        return False
-    try:
-        connection = AppServerConnection(socket_path, APP_SERVER_TIMEOUT_SECONDS)
-    except (OSError, AppServerUnavailable):
-        return False
-    try:
-        connection.request(1, "initialize", {
-            "clientInfo": {
-                "name": "agent-session-titles",
-                "title": None,
-                "version": "1",
-            }
-        })
-        connection.send({"method": "initialized"})
-        connection.request(2, "thread/name/set", {"threadId": session_id, "name": name})
-        return True
-    except (OSError, AppServerUnavailable):
-        return False
-    finally:
-        connection.close()
-
-
-def compare_and_set_thread_name(
-    database: Path,
-    session_id: str,
-    expected: str,
-    desired: str,
-) -> str:
-    result, current = read_thread_name(database, session_id)
-    if result != "ok":
-        return result
-    if current != expected:
-        return RESULT_NAME_CONFLICT
-    # 优先交给后台 app-server：它同时更新状态库和会话索引，并通知已打开的 CLI 窗口刷新。
-    # 不能在持有 SQLite 写锁时调用，否则服务端写库会被本进程阻塞。
-    if set_thread_name_via_app_server(database.parent, session_id, desired):
-        return RESULT_UPDATED
-    return compare_and_set_thread_name_in_database(database, session_id, expected, desired)
-
-
-def compare_and_set_thread_name_in_database(
-    database: Path,
-    session_id: str,
-    expected: str,
-    desired: str,
-) -> str:
-    try:
-        database_uri = f"{database.resolve().as_uri()}?mode=rw"
-        with closing(sqlite3.connect(database_uri, uri=True, timeout=3)) as connection:
-            connection.execute("PRAGMA busy_timeout = 3000")
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT name FROM threads WHERE id = ? AND archived = 0",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                connection.rollback()
-                return RESULT_THREAD_NOT_READY
-            current = (row[0] or "").strip()
-            if current != expected:
-                connection.rollback()
-                return RESULT_NAME_CONFLICT
-            cursor = connection.execute(
-                "UPDATE threads SET name = ? "
-                "WHERE id = ? AND archived = 0 AND COALESCE(name, '') = ?",
-                (desired, session_id, expected),
-            )
-            if cursor.rowcount != 1:
-                connection.rollback()
-                return RESULT_NAME_CONFLICT
-            connection.commit()
-            return RESULT_UPDATED
-    except sqlite3.Error:
-        return RESULT_IO_ERROR
-
-
 def load_state(state_file: Path) -> tuple[str, dict[str, Any] | None]:
     if not state_file.exists():
         return "missing", None
@@ -328,7 +96,6 @@ def load_state(state_file: Path) -> tuple[str, dict[str, Any] | None]:
         return RESULT_IO_ERROR, None
     if not isinstance(state, dict) or state.get("version") != 1:
         return RESULT_IO_ERROR, None
-    # v1 旧状态没有逐段保护字段；只有已由插件写入的三段标题才可安全补齐。
     if "segment_protection_active" not in state:
         parsed = parse_three_part_title(state.get("last_applied_name"))
         active = parsed is not None and state.get("last_result") in {
@@ -412,11 +179,124 @@ def release_session_lock(handle: TextIO) -> None:
         pass
 
 
+def _try_unlink_idle_lock(lock_path: Path) -> None:
+    """仅当确认无人持有 flock 时才安全清理孤儿锁文件，避免破坏 POSIX 互斥锁。"""
+    descriptor: int | None = None
+    try:
+        descriptor = os.open(lock_path, os.O_RDWR)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_path.unlink(missing_ok=True)
+    except OSError:
+        return
+    finally:
+        if descriptor is not None:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(descriptor)
+
+
+def cleanup_stale_sessions(state_dir: Path, active_session_id: str) -> None:
+    """按 24 小时节流以会话为单位清理陈旧或空初始化状态，绝不误删活跃老会话锁文件。"""
+    marker = state_dir / ".last-cleanup"
+    now = time.time()
+    try:
+        if marker.exists() and now - marker.stat().st_mtime < CLEANUP_INTERVAL_SECONDS:
+            return
+        marker.write_text(f"{int(now)}\n", encoding="utf-8")
+    except OSError:
+        return
+
+    try:
+        entries = list(state_dir.iterdir())
+    except OSError:
+        return
+
+    session_data_files: dict[str, list[tuple[Path, float]]] = defaultdict(list)
+    lock_files: dict[str, tuple[Path, float]] = {}
+
+    for entry in entries:
+        name = entry.name
+        if name in {"config.json", ".last-cleanup"}:
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            continue
+        if name.startswith(".") and name.endswith(".lock"):
+            sid = name[1:-5]
+            if sid and sid != active_session_id:
+                lock_files[sid] = (entry, mtime)
+            continue
+        for suffix in SESSION_DATA_SUFFIXES:
+            if name.endswith(suffix):
+                sid = name[: -len(suffix)]
+                if sid and sid != active_session_id:
+                    session_data_files[sid].append((entry, mtime))
+                break
+
+    removed_sessions: set[str] = set()
+    for sid, files in session_data_files.items():
+        latest_mtime = max(mtime for _, mtime in files)
+        age = now - latest_mtime
+        should_remove = age >= STALE_STATE_TTL_SECONDS
+        if not should_remove and age >= EMPTY_STATE_TTL_SECONDS:
+            state_path = state_dir / f"{sid}.state.json"
+            if state_path.exists():
+                try:
+                    data = json.loads(state_path.read_text(encoding="utf-8"))
+                    should_remove = (
+                        isinstance(data, dict)
+                        and not data.get("last_applied_name")
+                        and data.get("phase") == PHASE_INITIALIZING
+                    )
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    should_remove = False
+        if not should_remove:
+            continue
+        all_deleted = True
+        for file_path, _ in files:
+            try:
+                file_path.unlink(missing_ok=True)
+            except OSError:
+                all_deleted = False
+        if all_deleted:
+            removed_sessions.add(sid)
+
+    for sid, (lock_path, mtime) in lock_files.items():
+        if sid in session_data_files and sid not in removed_sessions:
+            continue
+        if sid in removed_sessions or now - mtime >= STALE_STATE_TTL_SECONDS:
+            _try_unlink_idle_lock(lock_path)
+
+
 def read_applied(applied_file: Path) -> str:
     try:
         return applied_file.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError):
         return ""
+
+
+def read_requested_title(title_file: Path) -> tuple[str, str, str]:
+    try:
+        content = title_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "missing", "", ""
+    except (OSError, UnicodeError):
+        return RESULT_IO_ERROR, "", ""
+    lines = content.splitlines()
+    first_line = lines[0] if lines else ""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", first_line).strip()[:100]
+    return "ok", cleaned, content
+
+
+def title_file_rejected(state: dict[str, Any], title_file: Path, language: str) -> bool:
+    file_result, file_content, _ = read_requested_title(title_file)
+    if file_result != "ok":
+        return False
+    requested = format_requested_title(file_content, language)
+    return not requested or not automatic_status_is_valid(state, requested, language)
 
 
 def new_initial_state(
@@ -464,49 +344,7 @@ def managed_state(session_id: str, name: str, result: str) -> dict[str, Any]:
     }
 
 
-def resolve_state(
-    event: str,
-    source: str,
-    session_id: str,
-    database: Path,
-    state_file: Path,
-    applied_file: Path,
-) -> tuple[str, dict[str, Any] | None]:
-    load_result, state = load_state(state_file)
-    if load_result == "ok" and state is not None:
-        if state.get("session_id") == session_id:
-            return "ok", state
-        return RESULT_IO_ERROR, None
-    if load_result == RESULT_IO_ERROR:
-        return RESULT_IO_ERROR, None
-
-    applied = read_applied(applied_file)
-    if applied:
-        result, current = read_thread_name(database, session_id)
-        if result == RESULT_THREAD_NOT_READY:
-            state = managed_state(session_id, applied, RESULT_THREAD_NOT_READY)
-            return ("ok", state) if write_state(state_file, state) else (RESULT_IO_ERROR, None)
-        if result == RESULT_IO_ERROR:
-            return RESULT_IO_ERROR, None
-        if current == applied:
-            state = managed_state(session_id, applied, "legacy_baseline_migrated")
-            return ("ok", state) if write_state(state_file, state) else (RESULT_IO_ERROR, None)
-        return PHASE_SOURCE_UNCONFIRMED, None
-
-    if event == "SessionStart" and source == "startup":
-        result, current = read_thread_name(database, session_id)
-        state = new_initial_state(session_id, result, current)
-        return ("ok", state) if write_state(state_file, state) else (RESULT_IO_ERROR, None)
-
-    # 恢复的旧会话没有钩子基线时保守观察，不声称标题一定是用户手动设置的。
-    return PHASE_SOURCE_UNCONFIRMED, None
-
-
-def observe_initial_name(
-    state: dict[str, Any],
-    current: str,
-    event: str,
-) -> bool:
+def observe_initial_name(state: dict[str, Any], current: str, event: str) -> bool:
     if current:
         candidate = state.get("candidate_name")
         if current != candidate:
@@ -542,54 +380,7 @@ def observe_initial_name(
     return False
 
 
-def read_requested_title(title_file: Path) -> tuple[str, str, str]:
-    try:
-        content = title_file.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return "missing", "", ""
-    except (OSError, UnicodeError):
-        return RESULT_IO_ERROR, "", ""
-    lines = content.splitlines()
-    first_line = lines[0] if lines else ""
-    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", first_line).strip()[:100]
-    return "ok", cleaned, content
-
-
-def parse_three_part_title(value: Any) -> tuple[str, str, tuple[str, str, str]] | None:
-    if not isinstance(value, str):
-        return None
-    prefix_match = WORKTREE_PREFIX_PATTERN.match(value.strip())
-    prefix = prefix_match.group(0) if prefix_match else ""
-    title = WORKTREE_PREFIX_PATTERN.sub("", value).strip()
-    matches: list[tuple[str, str, tuple[str, str, str]]] = []
-    for language, separator in TITLE_SEPARATORS.items():
-        parts = tuple(part.strip() for part in title.split(separator))
-        if len(parts) == 3 and all(parts):
-            matches.append((language, prefix, parts))
-    return matches[0] if len(matches) == 1 else None
-
-
-def format_requested_title(value: str, language: str) -> str:
-    title = WORKTREE_PREFIX_PATTERN.sub("", value).strip()
-    separator = TITLE_SEPARATORS[language]
-    parts = tuple(part.strip() for part in title.split(separator))
-    if len(parts) != 3 or any(not part for part in parts):
-        return ""
-    return separator.join(parts)[:60]
-
-
-def protected_segments(state: dict[str, Any]) -> set[str]:
-    values = state.get("locked_segments", [])
-    if not isinstance(values, list):
-        return set()
-    return {value for value in values if value in TITLE_SEGMENTS}
-
-
-def mark_source_unconfirmed(
-    state: dict[str, Any],
-    state_file: Path,
-    current: str,
-) -> str:
+def mark_source_unconfirmed(state: dict[str, Any], state_file: Path, current: str) -> str:
     state["phase"] = PHASE_SOURCE_UNCONFIRMED
     state["pending_update"] = None
     state["initial_takeover_pending"] = False
@@ -599,11 +390,7 @@ def mark_source_unconfirmed(
     return RESULT_NAME_CONFLICT if write_state(state_file, state) else RESULT_IO_ERROR
 
 
-def reconcile_visible_title(
-    state: dict[str, Any],
-    state_file: Path,
-    current: str,
-) -> str:
+def reconcile_visible_title(state: dict[str, Any], state_file: Path, current: str) -> str:
     expected = state.get("last_applied_name")
     if isinstance(expected, str) and current == expected:
         return "ok"
@@ -628,44 +415,10 @@ def reconcile_visible_title(
     state["phase"] = PHASE_MANAGED
     state["last_applied_name"] = current
     state["candidate_name"] = current
-    state["locked_segments"] = [
-        segment for segment in TITLE_SEGMENTS if segment in locked
-    ]
+    state["locked_segments"] = [segment for segment in TITLE_SEGMENTS if segment in locked]
     state["last_result"] = "external_segments_locked"
     state["last_error"] = None
     return "ok" if write_state(state_file, state) else RESULT_IO_ERROR
-
-
-def merge_protected_title(
-    state: dict[str, Any],
-    current: str,
-    requested: str,
-) -> str:
-    if not state.get("segment_protection_active"):
-        return requested
-    current_title = parse_three_part_title(current)
-    requested_title = parse_three_part_title(requested)
-    if current_title is None or requested_title is None:
-        return ""
-    locked = protected_segments(state)
-    parts = list(requested_title[2])
-    for index, segment in enumerate(TITLE_SEGMENTS):
-        if segment in locked:
-            parts[index] = current_title[2][index]
-    return f"{requested_title[1]}{TITLE_SEPARATORS[requested_title[0]].join(parts)}"
-
-
-def automatic_status_is_valid(
-    state: dict[str, Any],
-    title: str,
-    language: str,
-) -> bool:
-    parsed = parse_three_part_title(title)
-    if parsed is None or parsed[0] != language:
-        return False
-    if "status" in protected_segments(state):
-        return True
-    return parsed[2][0] in VALID_STATUSES[language]
 
 
 def finish_pending_update(
@@ -723,7 +476,6 @@ def recover_pending_update(
         if state.get("initial_takeover_pending"):
             if parse_three_part_title(current) is not None:
                 return mark_source_unconfirmed(state, state_file, current)
-            # 首次接管期间应用仍可能生成标题。先采用新基线，等下一事件确认稳定后再 CAS。
             state["last_applied_name"] = current
             state["candidate_name"] = current
             pending["expected_name"] = current
@@ -774,19 +526,17 @@ def restore_after_codex_auto_name(
     state_file: Path,
     event: str,
 ) -> None:
-    """插件在 Codex 起名前接管时，Codex 首轮后生成的名字可能覆盖插件标题，恢复一次。"""
+    """插件在 Codex 起名前接管时，若 Codex 首轮后生成的名字覆盖了插件标题，恢复一次。"""
     result, current = read_thread_name(database, state["session_id"])
     if result != "ok":
         return
     expected = state.get("last_applied_name")
     if current == expected:
-        # 新一轮提交时首轮后的自动起名窗口已过，名称仍是插件标题即解除守护
         if event == "UserPromptSubmit":
             state["auto_name_guard"] = False
             write_state(state_file, state)
         return
     state["auto_name_guard"] = False
-    # 只恢复被非三段名称覆盖的情况；三段名称更可能是用户手动改的，交给常规对账
     if (
         current
         and isinstance(expected, str)
@@ -860,19 +610,14 @@ def apply_requested_title(
         state["last_error"] = "invalid_title"
         write_state(state_file, state)
         return "invalid_title"
-    if desired == current:
-        pending = {
-            "expected_name": current,
-            "desired_name": desired,
-            "title_file_content": file_text,
-        }
-        return finish_pending_update(state, state_file, title_file, pending)
-
     pending = {
         "expected_name": current,
         "desired_name": desired,
         "title_file_content": file_text,
     }
+    if desired == current:
+        return finish_pending_update(state, state_file, title_file, pending)
+
     state["pending_update"] = pending
     state["last_result"] = "update_pending"
     state["last_error"] = None
@@ -890,151 +635,61 @@ def apply_requested_title(
     return result
 
 
-def title_file_rejected(state: dict[str, Any], title_file: Path, language: str) -> bool:
-    """标题文件仍在且内容不合规：被拒的文件会保留到改正为止，据此提醒 Agent 重写。
-
-    不依赖 last_result，因为初始化阶段的后续事件会覆盖它。
-    """
-    file_result, file_content, _ = read_requested_title(title_file)
-    if file_result != "ok":
-        return False
-    requested = format_requested_title(file_content, language)
-    return not requested or not automatic_status_is_valid(state, requested, language)
-
-
-def context_for_state(
+def emit_state_context(
+    event: str,
     state: dict[str, Any] | None,
     phase_result: str,
     current: str,
     title_file: Path,
     language: str,
-) -> str:
-    invalid = (
-        INVALID_TITLE_FEEDBACK[language]
-        if state and title_file_rejected(state, title_file, language)
-        else ""
-    )
-    if language == "en":
-        if phase_result == PHASE_SOURCE_UNCONFIRMED or (
-            state and state.get("phase") == PHASE_SOURCE_UNCONFIRMED
-        ):
-            return (
-                f'The source of the current name "{current}" is unconfirmed. '
-                "Keep the existing name and do not write the title file."
-            )
-        if state is None:
-            return (
-                "The title state cannot be saved right now. Keep the existing session name "
-                "and do not write the title file."
-            )
-        if phase_result == RESULT_IO_ERROR:
-            return (
-                f"The title or session state cannot be read right now; title file: {title_file}. "
-                "The pending title will be kept and a later hook event will retry it."
-            )
-        if state.get("phase") == PHASE_INITIALIZING:
-            prompt = (
-                "A new message was received in this resumed session. Title management is now "
-                "starting, with the current name kept as the baseline. "
-                if state.get("origin") == "resumed_after_new_prompt"
-                else ""
-            )
-            return (
-                f"{prompt}Initializing: waiting for the initial Codex title to stabilize. "
-                f"Current name: {current or 'Codex has not generated an initial title yet'}; "
-                f"title file: {title_file}. As soon as you understand the initial request, "
-                "use a file-writing tool to write one line in the format "
-                '"Status | Initial request | Current progress". '
-                f"{STATUS_GUIDANCE['en']}Keep the middle part unchanged once it captures the "
-                "user's initial request, and update the final part whenever the phase or "
-                "progress changes. Write during the work instead of waiting for the final "
-                "response; even if this turn is only conversation and uses no other tool, "
-                "write the file once before replying. The hook synchronizes after the "
-                f"file-writing tool completes.{invalid}"
-            )
-        if state.get("phase") == PHASE_RETRYABLE_ERROR:
-            return (
-                f"Title synchronization failed temporarily; title file: {title_file}. "
-                "The pending title will be kept and retried on a later hook event. While "
-                "continuing, do not rewrite the file if the title remains accurate."
-            )
-        return (
-            f"Current session name: {current}; title file: {title_file}. When the topic or phase "
-            "changes significantly, use a file-writing tool to write one line in the format "
-            '"Status | Initial request | Current progress". '
-            f"{STATUS_GUIDANCE['en']}Keep the middle part unchanged once it captures the "
-            "user's initial request, and update the final part with the current progress. "
-            "Write during the work instead of waiting for the final response; do not rewrite "
-            f"an accurate title.{invalid}"
-        )
-
-    if phase_result == PHASE_SOURCE_UNCONFIRMED or (state and state.get("phase") == PHASE_SOURCE_UNCONFIRMED):
-        return f"当前名称「{current}」的来源未确认。保留现有名称，不写标题文件。"
-    if state is None:
-        return "标题状态暂时无法保存。保留现有会话名，不写标题文件。"
-    if phase_result == RESULT_IO_ERROR:
-        return (
-            f"标题或会话状态读取暂时失败；标题文件路径：{title_file}。"
-            "待处理标题会保留，后续钩子事件会重试。"
-        )
-    if state.get("phase") == PHASE_INITIALIZING:
-        prompt = (
-            "历史会话已收到新消息，现开始纳入标题管理；保留当前名称作为基线。"
-            if state.get("origin") == "resumed_after_new_prompt"
-            else ""
-        )
-        return (
-            f"{prompt}初始化中：等待 Codex 初始标题稳定。"
-            f"当前名称：{current or 'Codex 尚未生成初始标题'}；标题文件：{title_file}。"
-            "一旦理解用户的初始需求，就用写入文件的工具写一行"
-            f"「状态｜初始需求｜当前进展」；{STATUS_GUIDANCE['zh']}"
-            "阶段或进展变化时及时更新末段。"
-            "中间段概括用户最初要解决的问题并保持不变。"
-            "在工作过程中写入，不要等最终回复；即使本轮只是聊天、只回复不用其他工具，"
-            f"也要在回复前先写一次。写入工具完成后钩子会立即同步。{invalid}"
-        )
-    if state.get("phase") == PHASE_RETRYABLE_ERROR:
-        return (
-            f"标题同步暂时失败；标题文件：{title_file}。"
-            "待处理标题会保留并在后续钩子事件重试。"
-            "继续工作时如标题仍准确，不要重复写文件。"
-        )
-    return (
-        f"当前会话名：{current}；标题文件：{title_file}。"
-        "主题或阶段明显变化时，"
-        f"用写入文件的工具写一行「状态｜初始需求｜当前进展」；{STATUS_GUIDANCE['zh']}"
-        "中间段概括用户最初要解决的问题并保持不变；末段概括目前进展。"
-        f"在工作过程中及时写入，不要等最终回复；标题仍准确时不要重复写。{invalid}"
-    )
-
-
-def emit(
-    event: str,
-    context: str = "",
+    *,
     result: str = "ok",
-    language: str = DEFAULT_LANGUAGE,
 ) -> None:
-    if event in {"Stop", "PostToolUse"}:
-        if result == RESULT_IO_ERROR:
-            message = (
-                "Session title synchronization failed temporarily. The title file has been "
-                "kept and will be retried later."
-                if language == "en"
-                else "会话标题同步暂时失败，标题文件已保留，后续会重试。"
-            )
-            if event == "Stop":
-                print(json.dumps({"systemMessage": message}, ensure_ascii=False))
-            else:
-                print("{}")
-        else:
-            print("{}")
-    else:
-        print(json.dumps({
-            "hookSpecificOutput": {
-                "hookEventName": event,
-                "additionalContext": context,
-            }
-        }, ensure_ascii=False))
+    rejected = bool(state and title_file_rejected(state, title_file, language))
+    context = context_for_state(
+        state, phase_result, current, title_file, language, rejected=rejected
+    )
+    emit(event, context, result, language)
+
+
+def initialize_missing_state(
+    event: str,
+    source: str,
+    session_id: str,
+    database: Path,
+    state_file: Path,
+    applied_file: Path,
+) -> tuple[str, dict[str, Any] | None, str]:
+    """处理尚无 state.json 时的迁移/初始化，顺带识别无头 exec 线程避免多余查库。"""
+    if source == "exec":
+        return "skip_exec", None, ""
+
+    applied = read_applied(applied_file)
+    current_result, current, thread_source = read_thread_info(database, session_id)
+    if thread_source == "exec":
+        return "skip_exec", None, ""
+
+    if applied:
+        if current_result == "ok" and current == applied:
+            state = managed_state(session_id, applied, "legacy_baseline_migrated")
+            return ("ok", state, current) if write_state(state_file, state) else (RESULT_IO_ERROR, None, "")
+        if current_result == RESULT_THREAD_NOT_READY:
+            state = managed_state(session_id, applied, RESULT_THREAD_NOT_READY)
+            return ("ok", state, "") if write_state(state_file, state) else (RESULT_IO_ERROR, None, "")
+        if event == "UserPromptSubmit" and current_result == "ok":
+            state = new_initial_state(session_id, "ok", current, "resumed_after_new_prompt")
+            return ("ok", state, current) if write_state(state_file, state) else (RESULT_IO_ERROR, None, "")
+        return PHASE_SOURCE_UNCONFIRMED, None, (current if current_result == "ok" else "")
+
+    if event == "SessionStart" and source == "startup":
+        state = new_initial_state(session_id, current_result, current)
+        return ("ok", state, current) if write_state(state_file, state) else (RESULT_IO_ERROR, None, "")
+
+    if event == "UserPromptSubmit":
+        state = new_initial_state(session_id, current_result, current, "resumed_after_new_prompt")
+        return ("ok", state, current) if write_state(state_file, state) else (RESULT_IO_ERROR, None, "")
+
+    return PHASE_SOURCE_UNCONFIRMED, None, (current if current_result == "ok" else "")
 
 
 def run_session_transaction(payload: dict[str, Any]) -> int:
@@ -1060,6 +715,9 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
     database = home / "state_5.sqlite"
     source = payload.get("source", "")
 
+    if event == "SessionStart":
+        cleanup_stale_sessions(state_dir, session_id)
+
     load_result, state = load_state(state_file)
     if event == "PostToolUse" and not title_file.exists() and not (
         load_result == "ok" and state and state.get("pending_update")
@@ -1067,90 +725,27 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
         emit(event, language=language)
         return 0
     if load_result == RESULT_IO_ERROR:
-        current_result, current = read_thread_name(database, session_id)
-        emit(
-            event,
-            context_for_state(None, RESULT_IO_ERROR, current, title_file, language),
-            RESULT_IO_ERROR,
-            language,
+        _, current = read_thread_name(database, session_id)
+        emit_state_context(
+            event, None, RESULT_IO_ERROR, current, title_file, language, result=RESULT_IO_ERROR
         )
         return 0
 
-    has_project, project, branch = project_context(
-        payload.get("cwd") or os.getcwd(), language
-    )
-    fallback_title = (
-        f"{project}·{branch}"
-        if has_project
-        else PROJECTLESS_TITLES[language]
-    )
+    has_project, project, branch = project_context(payload.get("cwd") or os.getcwd(), language)
+    fallback_title = f"{project}·{branch}" if has_project else PROJECTLESS_TITLES[language]
 
     if load_result == "missing":
-        applied = read_applied(applied_file)
-        if applied:
-            current_result, current = read_thread_name(database, session_id)
-            if current_result == "ok" and current == applied:
-                state = managed_state(session_id, applied, "legacy_baseline_migrated")
-                if not write_state(state_file, state):
-                    emit(event, result=RESULT_IO_ERROR, language=language)
-                    return 0
-                load_result = "ok"
-            elif current_result == RESULT_THREAD_NOT_READY:
-                state = managed_state(session_id, applied, RESULT_THREAD_NOT_READY)
-                if not write_state(state_file, state):
-                    emit(event, result=RESULT_IO_ERROR, language=language)
-                    return 0
-                load_result = "ok"
-            elif event == "UserPromptSubmit" and current_result == "ok":
-                # 用户在恢复的历史会话中发来新消息，才将当前名称作为基线纳入管理。
-                state = new_initial_state(
-                    session_id, "ok", current, "resumed_after_new_prompt"
-                )
-                if not write_state(state_file, state):
-                    emit(event, result=RESULT_IO_ERROR, language=language)
-                    return 0
-                load_result = "ok"
-            else:
-                current = current if current_result == "ok" else ""
-                emit(
-                    event,
-                    context_for_state(
-                        None, PHASE_SOURCE_UNCONFIRMED, current, title_file, language
-                    ),
-                    language=language,
-                )
-                return 0
-        elif event == "SessionStart" and source == "startup":
-            current_result, current = read_thread_name(database, session_id)
-            state = new_initial_state(session_id, current_result, current)
-            if not write_state(state_file, state):
-                emit(event, result=RESULT_IO_ERROR, language=language)
-                return 0
-            load_result = "ok"
-        elif event == "UserPromptSubmit":
-            # 无状态的恢复会话只在收到新消息时重新处理；SessionStart 不改名。
-            current_result, current = read_thread_name(database, session_id)
-            state = new_initial_state(
-                session_id,
-                current_result,
-                current,
-                "resumed_after_new_prompt",
-            )
-            if not write_state(state_file, state):
-                emit(event, result=RESULT_IO_ERROR, language=language)
-                return 0
-            load_result = "ok"
-        else:
-            current_result, current = read_thread_name(database, session_id)
-            if current_result != "ok":
-                current = ""
-            emit(
-                event,
-                context_for_state(
-                    None, PHASE_SOURCE_UNCONFIRMED, current, title_file, language
-                ),
-                language=language,
-            )
+        init_status, state, init_current = initialize_missing_state(
+            event, source, session_id, database, state_file, applied_file
+        )
+        if init_status == "skip_exec":
+            print("{}")
+            return 0
+        if init_status == RESULT_IO_ERROR:
+            emit(event, result=RESULT_IO_ERROR, language=language)
+            return 0
+        if init_status != "ok":
+            emit_state_context(event, None, PHASE_SOURCE_UNCONFIRMED, init_current, title_file, language)
             return 0
 
     if state is None or state.get("session_id") != session_id:
@@ -1163,13 +758,8 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
             if event == "Stop":
                 emit(event, result=result, language=language)
             else:
-                current_result, current = read_thread_name(database, session_id)
-                emit(
-                    event,
-                    context_for_state(state, result, current, title_file, language),
-                    result,
-                    language,
-                )
+                _, current = read_thread_name(database, session_id)
+                emit_state_context(event, state, result, current, title_file, language, result=result)
             return 0
 
     if state.get("auto_name_guard") and state.get("phase") == PHASE_MANAGED:
@@ -1185,19 +775,11 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
             if event == "Stop":
                 emit(event, result=current_result, language=language)
             else:
-                emit(
-                    event,
-                    context_for_state(
-                        state, current_result, "", title_file, language
-                    ),
-                    current_result,
-                    language,
+                emit_state_context(
+                    event, state, current_result, "", title_file, language, result=current_result
                 )
             return 0
         if title_file.exists() and event in {"PostToolUse", "Stop"}:
-            # 明确的三段标题意图已到达；以此刻可见名称为 CAS 基线直接接管。
-            # Codex CLI 在首轮结束后才异步生成名字，此时名称可能仍为空：照样接管，
-            # 并标记守护，若随后生成的名字覆盖了插件标题，下一事件恢复一次。
             state["auto_name_guard"] = not current
             state["candidate_name"] = current
             state["last_applied_name"] = current
@@ -1210,12 +792,7 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
                 emit(event, result=RESULT_IO_ERROR, language=language)
                 return 0
             result = apply_requested_title(
-                state,
-                database,
-                state_file,
-                title_file,
-                fallback_title,
-                language,
+                state, database, state_file, title_file, fallback_title, language
             )
             emit(event, result=result, language=language)
             return 0
@@ -1225,47 +802,27 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
             return 0
         if became_managed and event == "Stop":
             result = apply_requested_title(
-                state,
-                database,
-                state_file,
-                title_file,
-                fallback_title,
-                language,
+                state, database, state_file, title_file, fallback_title, language
             )
             emit(event, result=result, language=language)
             return 0
         if event == "Stop":
             emit(event, language=language)
             return 0
-        emit(
-            event,
-            context_for_state(state, "ok", current, title_file, language),
-            language=language,
-        )
+        emit_state_context(event, state, "ok", current, title_file, language)
         return 0
 
     if state.get("phase") == PHASE_SOURCE_UNCONFIRMED:
-        current_result, current = read_thread_name(database, session_id)
+        _, current = read_thread_name(database, session_id)
         if event == "Stop":
             emit(event, language=language)
         else:
-            emit(
-                event,
-                context_for_state(
-                    state, PHASE_SOURCE_UNCONFIRMED, current, title_file, language
-                ),
-                language=language,
-            )
+            emit_state_context(event, state, PHASE_SOURCE_UNCONFIRMED, current, title_file, language)
         return 0
 
     if event in {"Stop", "PostToolUse"}:
         result = apply_requested_title(
-            state,
-            database,
-            state_file,
-            title_file,
-            fallback_title,
-            language,
+            state, database, state_file, title_file, fallback_title, language
         )
         emit(event, result=result, language=language)
         return 0
@@ -1277,41 +834,26 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
         and title_file.exists()
     ):
         prompt_apply_result = apply_requested_title(
-            state,
-            database,
-            state_file,
-            title_file,
-            fallback_title,
-            language,
+            state, database, state_file, title_file, fallback_title, language
         )
 
     current_result, current = read_thread_name(database, session_id)
     if current_result == "ok" and current != state.get("last_applied_name"):
         reconcile_result = reconcile_visible_title(state, state_file, current)
         if reconcile_result == RESULT_IO_ERROR:
-            emit(
-                event,
-                context_for_state(None, RESULT_IO_ERROR, current, title_file, language),
-                RESULT_IO_ERROR,
-                language,
+            emit_state_context(
+                event, None, RESULT_IO_ERROR, current, title_file, language, result=RESULT_IO_ERROR
             )
             return 0
-        elif reconcile_result != "ok":
-            emit(
-                event,
-                context_for_state(
-                    state, RESULT_NAME_CONFLICT, current, title_file, language
-                ),
-                language=language,
-            )
+        if reconcile_result != "ok":
+            emit_state_context(event, state, RESULT_NAME_CONFLICT, current, title_file, language)
             return 0
 
     current_for_context = current if current_result == "ok" else ""
     result_for_context = current_result if current_result != "ok" else prompt_apply_result
-    context = context_for_state(
-        state, result_for_context, current_for_context, title_file, language
+    emit_state_context(
+        event, state, result_for_context, current_for_context, title_file, language, result=result_for_context
     )
-    emit(event, context, result_for_context, language)
     return 0
 
 
@@ -1343,12 +885,7 @@ def main() -> int:
     lock_handle = acquire_session_lock(lock_file)
     if lock_handle is None:
         title_file = state_dir / f"{session_id}.txt"
-        emit(
-            event,
-            context_for_state(None, RESULT_IO_ERROR, "", title_file, language),
-            RESULT_IO_ERROR,
-            language,
-        )
+        emit_state_context(event, None, RESULT_IO_ERROR, "", title_file, language, result=RESULT_IO_ERROR)
         return 0
     try:
         return run_session_transaction(payload)

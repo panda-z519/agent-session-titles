@@ -276,3 +276,23 @@ test("子代理工具调用是 no-op", async () => {
   assert.match(result.note, /子代理/);
   assert.equal(state.refreshCalls, 0);
 });
+
+test("超 80 字节时工具返回截断提醒且接受零歧义状态变体", async () => {
+  const { apply } = await indexPromise;
+  const { ctx, tools, state } = createMockContext();
+  apply(ctx, { language: "zh", maxTitleBytes: 80 });
+  const session = createSession([userEvent(1, "排查代理测试失败")]);
+  state.session = session;
+  const result = await tools[0].execute(
+    {
+      status: "测试中",
+      summary: "代理测试失败与窗口聚合排查",
+      progress: "已定位根因并给出完整修复方案与回归测试",
+    },
+    { agent: { session }, signal: new AbortController().signal },
+  );
+  assert.equal(result.changed, true);
+  assert.ok(result.title.startsWith("测试｜"));
+  assert.ok(Buffer.byteLength(result.title, "utf8") <= 80);
+  assert.match(result.note, /截断/);
+});

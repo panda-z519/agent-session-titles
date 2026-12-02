@@ -345,12 +345,16 @@ function registerTool(ctx, runtime) {
         runtime.pendingTitles.set(session, merged.title);
         try {
           const accepted = await ctx.sessionTitle.refresh(session, exec.signal);
-          return {
+          const result = {
             title: accepted?.title ?? merged.title,
             changed: accepted !== undefined,
             locked,
             language: merged.language,
           };
+          if (merged.truncated) {
+            result.note = settings.text.truncatedNote;
+          }
+          return result;
         } finally {
           if (runtime.pendingTitles.get(session) === merged.title) {
             runtime.pendingTitles.delete(session);

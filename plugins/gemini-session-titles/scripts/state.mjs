@@ -17,6 +17,7 @@ import {
   parseTitle,
 } from "./title.mjs";
 import { readTranscriptInfo, writeTranscriptSummary } from "./transcript.mjs";
+export { cleanupStaleStates } from "./cleanup.mjs";
 
 export const STATE_VERSION = 1;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;

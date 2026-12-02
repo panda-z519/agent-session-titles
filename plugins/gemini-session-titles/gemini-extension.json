@@ -1,6 +1,6 @@
 {
   "name": "gemini-session-titles",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Maintain structured three-part session titles (Status | Session summary | Current progress) in Gemini CLI via an MCP tool, live terminal titles, and session summary persistence.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {

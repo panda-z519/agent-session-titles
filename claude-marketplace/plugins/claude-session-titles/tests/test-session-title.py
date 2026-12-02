@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -448,6 +449,143 @@ class SessionTitleTests(unittest.TestCase):
 
         self.assertIsNone(result)
         self.assertFalse(escaped.exists())
+
+    def test_derived_session_with_three_part_title_is_adopted_not_locked(self) -> None:
+        # 1. 派生会话继承了初始占位三段标题：收编管理且允许精炼一次中间段
+        placeholder_sid = "derived-placeholder"
+        start_out = self.hook_output(
+            self.run_hook(
+                "SessionStart",
+                placeholder_sid,
+                session_title="摸底｜处理首条请求｜分析首条请求",
+            )
+        )
+        self.assertNotIn("整名保护", start_out["additionalContext"])
+        st = self.state(placeholder_sid)
+        self.assertFalse(st["whole_name_protected"])
+        self.assertTrue(st["middle_provisional"])
+
+        self.write_title(placeholder_sid, "开发中｜派生会话标题修复｜精炼主题并更新")
+        prompt_out = self.hook_output(
+            self.run_hook(
+                "UserPromptSubmit",
+                placeholder_sid,
+                session_title="摸底｜处理首条请求｜分析首条请求",
+            )
+        )
+        self.assertEqual(
+            prompt_out["sessionTitle"], "开发中｜派生会话标题修复｜精炼主题并更新"
+        )
+
+        # 2. 派生会话继承了含自定义状态词的三段标题：锁定状态和中间段，并在提示中给出原值
+        custom_sid = "derived-custom-status"
+        custom_title = "手机待处理｜接续社保验收问题修复｜合并提速"
+        custom_out = self.hook_output(
+            self.run_hook("SessionStart", custom_sid, session_title=custom_title)
+        )
+        self.assertNotIn("整名保护", custom_out["additionalContext"])
+        self.assertIn("保持「手机待处理」", custom_out["additionalContext"])
+        cst = self.state(custom_sid)
+        self.assertEqual(cst["locked_parts"], [True, True, False])
+
+        self.write_title(custom_sid, "测试｜别改中间段｜验收通过")
+        upd = self.hook_output(
+            self.run_hook("UserPromptSubmit", custom_sid, session_title=custom_title)
+        )
+        self.assertEqual(
+            upd["sessionTitle"], "手机待处理｜接续社保验收问题修复｜验收通过"
+        )
+
+    def test_extract_initial_request_strips_session_mention_and_uuid(self) -> None:
+        out_mention = self.hook_output(
+            self.run_hook(
+                "UserPromptSubmit",
+                "mention-prompt",
+                prompt="@[待确认 接续 Antigravity 会话修复问题] 修一下登录报错",
+            )
+        )
+        self.assertEqual(
+            out_mention["sessionTitle"], "摸底｜修一下登录报错｜分析首条请求"
+        )
+
+        out_uuid = self.hook_output(
+            self.run_hook(
+                "UserPromptSubmit",
+                "uuid-prompt",
+                prompt="5ac37492-bf9b-48da-9148-2ee95fb52300",
+            )
+        )
+        self.assertEqual(
+            out_uuid["sessionTitle"], "摸底｜处理首条请求｜分析首条请求"
+        )
+
+    def test_status_alias_and_stale_cleanup(self) -> None:
+        self.title_dir.mkdir(parents=True, exist_ok=True)
+        old_file = self.title_dir / "expired-old.state.json"
+        old_lock = self.title_dir / "expired-old.lock"
+        old_file.write_text("{}\n", encoding="utf-8")
+        old_lock.write_text("", encoding="utf-8")
+        old_mtime = time.time() - 35 * 24 * 60 * 60
+        os.utime(old_file, (old_mtime, old_mtime))
+        os.utime(old_lock, (old_mtime, old_mtime))
+
+        # 活跃老会话：.lock 文件 mtime 很旧但 .state.json 刚刚更新，绝不能误删 .lock
+        active_old_state = self.title_dir / "active-old.state.json"
+        active_old_lock = self.title_dir / "active-old.lock"
+        active_old_state.write_text("{}\n", encoding="utf-8")
+        active_old_lock.write_text("", encoding="utf-8")
+        os.utime(active_old_lock, (old_mtime, old_mtime))
+
+        sid = "alias-cleanup-session"
+        self.run_hook("SessionStart", sid)
+        self.assertFalse(old_file.exists())
+        self.assertFalse(old_lock.exists())
+        self.assertTrue(active_old_state.exists())
+        self.assertTrue(active_old_lock.exists())
+
+        self.write_title(sid, "测试中｜会话标题插件｜验证同义状态词")
+        out = self.hook_output(self.run_hook("UserPromptSubmit", sid))
+        self.assertEqual(
+            out["sessionTitle"], "测试｜会话标题插件｜验证同义状态词"
+        )
+
+    def test_desktop_instant_alias_status_is_not_locked_as_manual_edit(self) -> None:
+        session_id = "instant-alias"
+        self.establish_baseline(session_id, "开发中｜会话标题插件｜建立标题基线")
+        # 桌面端 PostToolUse 把含「测试中」的 .txt 原文即时写入会话名
+        raw_instant = "测试中｜会话标题插件｜跑通回归测试"
+        self.write_title(session_id, raw_instant)
+
+        output = self.hook_output(
+            self.run_hook("UserPromptSubmit", session_id, session_title=raw_instant)
+        )
+
+        # 不应把「测试中」误判成用户手动修改的状态并锁定；应规范化输出「测试」
+        self.assertEqual(output["sessionTitle"], "测试｜会话标题插件｜跑通回归测试")
+        self.assertEqual(self.state(session_id)["locked_parts"], [False, True, False])
+
+    def test_setup_claude_adds_write_and_mcp_permissions(self) -> None:
+        setup_script = Path(__file__).resolve().parents[4] / "scripts" / "setup-claude.py"
+        claude_dir = self.root / "claude-config"
+        title_dir = self.root / "claude-titles"
+        env = {
+            **os.environ,
+            "CLAUDE_CONFIG_DIR": str(claude_dir),
+            "CC_TITLE_DIR": str(title_dir),
+        }
+        proc = subprocess.run(
+            [sys.executable, str(setup_script), "--lang", "zh"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(proc.returncode, 0)
+        settings = json.loads((claude_dir / "settings.json").read_text(encoding="utf-8"))
+        allow = settings["permissions"]["allow"]
+        self.assertIn("Edit(~/.cc-session-titles/**)", allow)
+        self.assertIn("Write(~/.cc-session-titles/**)", allow)
+        self.assertIn("mcp__ccd_session_mgmt__set_session_title", allow)
 
 
 if __name__ == "__main__":

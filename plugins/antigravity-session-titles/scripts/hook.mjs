@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  cleanupStaleStates,
   createEmptyState,
   isValidConversationId,
   loadState,
@@ -154,6 +155,30 @@ export function isAllowedSetTitleCommand(commandLine, expectedScriptPath) {
   return hasStatus && hasProgress;
 }
 
+/** 判断 SessionStart 负载或环境变量是否明确指示子代理会话，避免创建垃圾状态文件。 */
+export function isSubagentHookPayload(payload, env = process.env, conversationId = "") {
+  if (!payload || typeof payload !== "object") {
+    return false;
+  }
+  if (payload.isSubagent === true || payload.metadata?.isSubagent === true) {
+    return true;
+  }
+  const parentId =
+    payload.parentConversationId ||
+    payload.metadata?.parentConversationId ||
+    env.ANTIGRAVITY_PARENT_CONVERSATION_ID ||
+    "";
+  if (typeof parentId === "string" && parentId.trim()) {
+    return true;
+  }
+  const rootId = payload.rootConversationId || payload.metadata?.rootConversationId || "";
+  if (typeof rootId === "string" && rootId.trim() && conversationId && rootId.trim() !== conversationId) {
+    return true;
+  }
+  const envFlag = String(env.ANTIGRAVITY_IS_SUBAGENT || "").trim().toLowerCase();
+  return envFlag === "1" || envFlag === "true";
+}
+
 /**
  * 返回值为对象时输出 JSON；返回 null 时保持 stdout 为空（0 字节）以透传宿主默认策略。
  */
@@ -165,7 +190,11 @@ export async function handleHookPayload(payload, env = process.env) {
     if (!isValidConversationId(conversationId)) {
       return {};
     }
+    if (isSubagentHookPayload(payload, env, conversationId)) {
+      return {};
+    }
     const dataDir = resolveDataDir(env);
+    cleanupStaleStates(dataDir, conversationId);
     const config = readPluginConfig(dataDir);
     const file = stateFilePath(dataDir, conversationId);
     try {

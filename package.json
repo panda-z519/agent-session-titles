@@ -1,6 +1,6 @@
 {
   "name": "agent-session-titles",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "安装支持中英文的 Codex、Claude Code、DeepSeek Harness、Antigravity 与 Gemini CLI 本地会话标题插件",
   "license": "MIT",
   "repository": {

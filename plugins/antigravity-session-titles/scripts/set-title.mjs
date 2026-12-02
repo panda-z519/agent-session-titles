@@ -223,7 +223,8 @@ export async function executeSetTitle({
       title: merged.title,
       locked: merged.locked,
       language: merged.language,
-      message: responseText.updated(merged.title, merged.locked),
+      truncated: Boolean(merged.truncated),
+      message: responseText.updated(merged.title, merged.locked, Boolean(merged.truncated)),
     };
   });
 }

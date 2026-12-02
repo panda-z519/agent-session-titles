@@ -15,8 +15,11 @@ export const MESSAGES = {
       "缺少 Antigravity 会话接口环境变量（ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN / ANTIGRAVITY_CONVERSATION_ID），本次未更新标题。",
     sandboxHint:
       "无法访问本机 Antigravity ConversationService（可能受终端沙箱限制）；请在沙箱外或检查网络策略后重试。",
-    updated(title, locked) {
-      const suffix = locked.length > 0 ? `（保留锁定段：${locked.join("、")}）` : "";
+    updated(title, locked, truncated = false) {
+      const notes = [];
+      if (locked.length > 0) notes.push(`保留锁定段：${locked.join("、")}`);
+      if (truncated) notes.push("已按长度上限截断，可适当缩短进展或摘要");
+      const suffix = notes.length > 0 ? `（${notes.join("；")}）` : "";
       return `会话标题已更新：${title}${suffix}`;
     },
     unchanged(title, locked) {
@@ -39,8 +42,11 @@ export const MESSAGES = {
       "Missing Antigravity conversation environment variables (ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN / ANTIGRAVITY_CONVERSATION_ID); title was not updated.",
     sandboxHint:
       "Unable to reach local Antigravity ConversationService (possibly blocked by terminal sandbox); retry outside sandbox or check local permissions.",
-    updated(title, locked) {
-      const suffix = locked.length > 0 ? ` (locked: ${locked.join(", ")})` : "";
+    updated(title, locked, truncated = false) {
+      const notes = [];
+      if (locked.length > 0) notes.push(`locked: ${locked.join(", ")}`);
+      if (truncated) notes.push("truncated to fit byte limit");
+      const suffix = notes.length > 0 ? ` (${notes.join("; ")})` : "";
       return `Session title updated: ${title}${suffix}`;
     },
     unchanged(title, locked) {

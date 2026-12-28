@@ -6,6 +6,13 @@
 
 export const SEGMENTS = ["status", "initial_request", "progress"];
 
+export const SUMMARY_LOCK_MAX_TURNS = 5;
+
+export const IMPLEMENTATION_STATUSES = {
+  zh: ["开发中", "测试", "修复", "已完成"],
+  en: ["Building", "Testing", "Fixing", "Completed"],
+};
+
 export const STATUSES = {
   zh: ["聊天", "摸底", "方案", "开发中", "测试", "修复", "待确认", "已完成", "搁置"],
   en: [
@@ -61,6 +68,7 @@ export const EMPTY_STATE = Object.freeze({
   lastAuto: null,
   locks: Object.freeze([]),
   whole: false,
+  summaryAutoLocked: false,
 });
 
 const OSC_SEQUENCE = /(?:\u001B\]|\u009D)(?:(?!\u0007|\u001B\\)[\s\S])*(?:\u0007|\u001B\\|$)/gu;
@@ -245,6 +253,7 @@ const ZH_GENERIC = new Set([
   "方案",
   "项目",
   "会话",
+  "新会话",
   "标题",
   "工作",
   "需求",
@@ -263,9 +272,93 @@ const EN_GENERIC = new Set([
   "work",
   "project",
   "session",
+  "new session",
   "title",
   "current task",
 ]);
+
+/** 判断中间段是否为无具体信息量的通用占位词。 */
+export function isGenericSummary(summary, language) {
+  const text = normalizeText(summary);
+  if (!text) {
+    return true;
+  }
+  const generic = language === "en" ? EN_GENERIC : ZH_GENERIC;
+  return generic.has(language === "en" ? text.toLowerCase() : text);
+}
+
+/** 判断中间段是否为具体、可读的核心改动描述（用于实施阶段提前定型，避免误杀英文动宾短语）。 */
+function isConcreteSummary(summary, language) {
+  const text = normalizeText(summary);
+  if (!text || isGenericSummary(text, language)) {
+    return false;
+  }
+  if (
+    /(?:^|[\s])(?:~?\/|file:\/\/|\/Users\/|\/Applications\/)|\.(?:app|dmg|pkg|zip|tar|gz)\b/iu.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  if (language === "en") {
+    const words = text.split(/\s+/u).filter(Boolean);
+    if (words.length > 8 || /[,.!?;:]/u.test(text)) {
+      return false;
+    }
+    return !/^(please|help me|i want|i need|we need|how to|look at)\b/i.test(text);
+  }
+  if (/[，。；：！？、]/u.test(text) || /[的了吗呢吧啊呀]$/u.test(text)) {
+    return false;
+  }
+  if (/(这个项目|当前软件|帮我|请你|为什么)/u.test(text)) {
+    return false;
+  }
+  const cjk = [...text].filter((character) => /[\u3400-\u9fff]/u.test(character)).length;
+  return cjk <= 14;
+}
+
+/**
+ * 判断本次写入后是否应自动定型并锁定中间段（核心功能改动描述）：
+ * 1. 进入实施阶段（开发中/测试/修复/已完成）且中间段为具体改动描述（非占位词、非路径/口语废话）→ 立即提前定型；
+ * 2. 达到第 5 轮（turnCount >= SUMMARY_LOCK_MAX_TURNS）且中间段非空 → 硬上限兜底锁定。
+ */
+export function shouldAutoLockSummary({ status, summary, turnCount = 0, language = "zh" } = {}) {
+  const normalizedSummary = normalizeText(summary);
+  if (!normalizedSummary) {
+    return false;
+  }
+  const canonicalStatus = validateStatus(status, language) ?? normalizeText(status);
+  const implStatuses = IMPLEMENTATION_STATUSES[language] ?? IMPLEMENTATION_STATUSES.zh;
+  if (implStatuses.includes(canonicalStatus) && isConcreteSummary(normalizedSummary, language)) {
+    return true;
+  }
+  if (typeof turnCount === "number" && turnCount >= SUMMARY_LOCK_MAX_TURNS) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 合并前判断是否已应锁定中间段：
+ * - 已经自动定型锁定；或
+ * - 已超过 5 轮收敛窗口（turnCount > SUMMARY_LOCK_MAX_TURNS）且当前已有合法三段标题。
+ */
+export function shouldLockSummaryBeforeMerge({
+  currentTitle = "",
+  summaryAutoLocked = false,
+  turnCount = 0,
+} = {}) {
+  if (summaryAutoLocked) {
+    return true;
+  }
+  if (typeof turnCount === "number" && turnCount > SUMMARY_LOCK_MAX_TURNS) {
+    const parsed = typeof currentTitle === "string" ? parseTitle(currentTitle) : null;
+    if (parsed && normalizeText(parsed.parts[1])) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** 在字节预算内按词/标点边界截断，避免以“的/了/吗”结尾。 */
 export function truncateAtBoundary(input, maxBytes, language) {
@@ -567,11 +660,12 @@ export function diffSegments(left, right) {
  * 折叠一条 `session/title` 事件，返回新的状态对象。
  * 纯函数：不修改传入的 state。
  */
-export function foldTitleStateEvent(state, data) {
+export function foldTitleStateEvent(state, data, { turnCount = 0, ourProviderId = "agent-session-titles" } = {}) {
   const next = {
     lastAuto: state?.lastAuto ?? null,
     locks: [...(state?.locks ?? [])],
     whole: Boolean(state?.whole),
+    summaryAutoLocked: Boolean(state?.summaryAutoLocked),
   };
   if (data === null || typeof data !== "object" || typeof data.title !== "string") {
     return next;
@@ -581,9 +675,10 @@ export function foldTitleStateEvent(state, data) {
     const parsed = parseTitle(data.title);
     if (parsed) {
       if (next.whole) {
-        // 从自由格式恢复：把这条合法三段式当作新基线，不继承旧的锁。
+        // 从自由格式恢复：把这条合法三段式当作新基线，保留用户手写的中间段避免被 AI 覆盖。
         next.lastAuto = data.title;
         next.locks = [];
+        next.summaryAutoLocked = true;
       } else {
         const baseline = parseTitle(next.lastAuto ?? "");
         if (baseline && baseline.language === parsed.language) {
@@ -595,6 +690,7 @@ export function foldTitleStateEvent(state, data) {
         } else {
           next.lastAuto = data.title;
           next.locks = [];
+          next.summaryAutoLocked = true;
         }
       }
       next.whole = false;
@@ -603,6 +699,20 @@ export function foldTitleStateEvent(state, data) {
     }
   } else if (source?.kind === "provider" || source?.kind === "fallback") {
     next.lastAuto = data.title;
+    if (source?.kind === "provider" && (!source.provider || source.provider === ourProviderId)) {
+      const parsed = parseTitle(data.title);
+      if (
+        parsed &&
+        shouldAutoLockSummary({
+          status: parsed.parts[0],
+          summary: parsed.parts[1],
+          turnCount,
+          language: parsed.language,
+        })
+      ) {
+        next.summaryAutoLocked = true;
+      }
+    }
   }
   next.locks = SEGMENTS.filter((segment) => next.locks.includes(segment));
   return next;

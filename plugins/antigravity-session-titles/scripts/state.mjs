@@ -122,6 +122,8 @@ export function createEmptyState(conversationId, { startedByPlugin = false, lang
     session_started_by_plugin: Boolean(startedByPlugin),
     last_applied_title: null,
     locked_segments: [],
+    summary_auto_locked: false,
+    observed_turn_count: 0,
     whole_name_protected: false,
     protection_reason: null,
     auto_name_guard: false,
@@ -141,6 +143,11 @@ export function loadState(filePath, conversationId, language = "zh") {
       return {
         ...createEmptyState(conversationId, { language }),
         ...parsed,
+        summary_auto_locked: Boolean(parsed.summary_auto_locked),
+        observed_turn_count:
+          typeof parsed.observed_turn_count === "number" && parsed.observed_turn_count >= 0
+            ? parsed.observed_turn_count
+            : 0,
         locked_segments: SEGMENTS.filter(
           (segment) => Array.isArray(parsed.locked_segments) && parsed.locked_segments.includes(segment),
         ),
@@ -157,6 +164,11 @@ export function loadState(filePath, conversationId, language = "zh") {
 export function saveState(filePath, state) {
   const next = {
     ...state,
+    summary_auto_locked: Boolean(state.summary_auto_locked),
+    observed_turn_count:
+      typeof state.observed_turn_count === "number" && state.observed_turn_count >= 0
+        ? state.observed_turn_count
+        : 0,
     locked_segments: SEGMENTS.filter((segment) => state.locked_segments.includes(segment)),
     updated_at: new Date().toISOString(),
   };
@@ -187,6 +199,7 @@ export function reconcileState(inputState, currentTitle, defaultLanguage) {
       state.protection_reason = null;
       state.last_applied_title = current;
       state.language = parsed.language;
+      state.summary_auto_locked = true;
       // 恢复时，若用户写了白名单之外的状态词则视为手动锁定状态段
       const validStatuses = STATUSES[parsed.language] ?? STATUSES.zh;
       state.locked_segments = validStatuses.includes(parsed.parts[0]) ? [] : ["status"];
@@ -241,10 +254,12 @@ export function reconcileState(inputState, currentTitle, defaultLanguage) {
   }
 
   if (currentParsed && (!expectedParsed || currentParsed.language !== expectedParsed.language)) {
-    // 用户主动切换语言重命名成新的三段式：以新标题为基线继续管理
+    // 用户主动切换语言重命名成新的三段式：以新标题为基线继续管理，并保护用户手写中间段与自定义状态词
     state.last_applied_title = current;
     state.language = currentParsed.language;
-    state.locked_segments = [];
+    state.summary_auto_locked = true;
+    const validStatuses = STATUSES[currentParsed.language] ?? STATUSES.zh;
+    state.locked_segments = validStatuses.includes(currentParsed.parts[0]) ? [] : ["status"];
     state.auto_name_guard = false;
     return state;
   }

@@ -85,7 +85,7 @@ test("安装器端到端安装、语言切换、保留 config.json 与卸载 Ant
     const pluginDir = path.join(geminiConfigDir, "plugins", "antigravity-session-titles");
     assert.equal(fs.existsSync(path.join(pluginDir, "plugin.json")), true);
     assert.equal(fs.existsSync(path.join(pluginDir, "hooks.json")), true);
-    assert.match(fs.readFileSync(path.join(pluginDir, "rules", "AGENTS.md"), "utf8"), /状态｜会话摘要｜当前进展/);
+    assert.match(fs.readFileSync(path.join(pluginDir, "rules", "AGENTS.md"), "utf8"), /状态｜核心改动｜当前进展/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, "config.json"), "utf8")).language, "zh");
     // 绝对不能修改 Antigravity 的 config.json
     assert.equal(fs.readFileSync(path.join(geminiConfigDir, "config.json"), "utf8"), originalConfigJson);
@@ -93,7 +93,7 @@ test("安装器端到端安装、语言切换、保留 config.json 与卸载 Ant
     // 2. 切换英文，并验证不传 --lang 重装时保留英文
     const enInstall = runInstaller(["--agy", "--lang", "en"], env);
     assert.equal(enInstall.status, 0, enInstall.stderr || enInstall.stdout);
-    assert.match(fs.readFileSync(path.join(pluginDir, "rules", "AGENTS.md"), "utf8"), /Status \| Session summary \| Current progress/);
+    assert.match(fs.readFileSync(path.join(pluginDir, "rules", "AGENTS.md"), "utf8"), /Status \| Core change \| Current progress/);
 
     const keepEn = runInstaller(["--antigravity"], env);
     assert.equal(keepEn.status, 0, keepEn.stderr || keepEn.stdout);
@@ -146,7 +146,7 @@ test("安装器端到端安装、配置只读诊断与卸载 Gemini CLI 扩展",
     // 切英文重装
     const enRes = runInstaller(["--gemini-cli", "--lang", "en"], env);
     assert.equal(enRes.status, 0, enRes.stderr || enRes.stdout);
-    assert.match(fs.readFileSync(path.join(extDir, "GEMINI.md"), "utf8"), /Status \| Session summary \| Current progress/);
+    assert.match(fs.readFileSync(path.join(extDir, "GEMINI.md"), "utf8"), /Status \| Core change \| Current progress/);
 
     // 卸载
     const rmRes = runInstaller(["--remove-gemini"], env);

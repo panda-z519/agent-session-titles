@@ -4,10 +4,10 @@
 
 [![LINUX DO](https://img.shields.io/badge/LINUX_DO-community-1a1a1a)](https://linux.do)
 
-Automatically maintain three-part titles for local **Codex**, **Claude Code**, **DeepSeek Harness**, **Antigravity**, and **Gemini CLI** sessions:
+Automatically maintain three-part titles for local **Codex**, **Claude Code**, **DeepSeek Harness**, **Antigravity**, **Gemini CLI**, and **T3 Code** sessions:
 
 ```text
-Status | Initial request | Current progress
+Status | Core change | Current progress
 Building | Session titles | Add bilingual support
 ```
 
@@ -15,7 +15,7 @@ Building | Session titles | Add bilingual support
 
 Codex CLI shown above (Chinese titles): after each turn, the session title in the window title and the bottom status line refreshes immediately.
 
-The initial request stays stable. For DeepSeek Harness, Antigravity, and Gemini CLI, the middle part is a short summary of the whole session, not just the initial request. Status and progress change at meaningful phase transitions. If you manually edit one segment, the plugin preserves that segment while continuing to update the others. Manually chosen status words do not have to match the automatic status list. Titles contain only these three parts: worktree and project-less sessions get no extra prefix or directory name. A title whose source or three-part structure cannot be confirmed is preserved as a whole; a name the Claude Code desktop app generates before the first plugin title is confirmed is not treated as a manual edit.
+The middle part describes the **core functional change** of the whole session (or core topic for Q&A). It may be refined within the first **5 turns** and auto-locks once entering implementation phases (`Building`/`Testing`/`Fixing`/`Completed`) with a concrete description or by turn 5—after that, only status and progress update unless you rename it manually. If you manually edit one segment, the plugin preserves that segment while continuing to update the others. Manually chosen status words do not have to match the automatic status list. Titles contain only these three parts: worktree and project-less sessions get no extra prefix or directory name. A title whose source or three-part structure cannot be confirmed is preserved as a whole; a name the Claude Code desktop app generates before the first plugin title is confirmed is not treated as a manual edit.
 
 ## Install with an Agent
 
@@ -46,6 +46,9 @@ npx --yes github:panda-z519/agent-session-titles --antigravity --lang en
 
 # Open-source Gemini CLI only (alias --gemini-cli).
 npx --yes github:panda-z519/agent-session-titles --gemini --lang en
+
+# T3 Code only (alias --t3-code; covers all providers inside T3 Code).
+npx --yes github:panda-z519/agent-session-titles --t3 --lang en
 ```
 
 New installations default to Chinese. Select English with `--lang en`, or switch back with `--lang zh`. Rerunning the installer without `--lang` keeps the saved choice:
@@ -143,6 +146,22 @@ npx --yes github:panda-z519/agent-session-titles --gemini --lang en
 - **Gemini CLI**: Copied to `~/.gemini/extensions/gemini-session-titles/`. Bundles a zero-dependency Stdio MCP tool (`set_session_title`), live `/dev/tty` OSC 0 terminal title updates, `AfterAgent` first-turn fallback, and `SessionEnd` atomic `summary` persistence. Set `"ui": { "dynamicWindowTitle": false }` in `~/.gemini/settings.json` so CLI status icons do not overwrite your terminal title.
 - Uninstall with `--remove-antigravity` or `--remove-gemini`. See [Antigravity & Gemini CLI design doc](docs/gemini-antigravity-session-titles.md).
 
+### T3 Code
+
+Requires Node.js 20+ only (zero dependencies). A single install works across **all providers** inside T3 Code (Antigravity, Codex, Claude Code, OpenCode, etc.):
+
+```bash
+# Install the T3 Code environment-level MCP plugin (alias --t3-code)
+npx --yes github:panda-z519/agent-session-titles --t3 --lang en
+
+# Uninstall (alias --remove-t3-code)
+npx --yes github:panda-z519/agent-session-titles --remove-t3
+```
+
+- Copies `t3-session-titles` to `~/.t3/plugins/t3-session-titles/`, saves language in `~/.t3/session-titles/config.json`, backs up `~/.t3/userdata/settings.json`, and registers the `agent-session-titles` Stdio MCP server (`set_session_title`).
+- **Adaptive write path**: ACP providers (such as Antigravity) apply renames in one step via official `acp-mcp-call` -> `t3_thread_update`; non-ACP providers (such as Codex and Claude Code) use a safe two-step bridge with `pending_title` reconciliation so skipped follow-up calls never lock segments by mistake.
+- Uses T3's native `titleRenamed` flag to take over auto-generated titles while protecting manually renamed threads, skips subagents via `lineage`, and never writes directly to `statev2.sqlite`. See [T3 Code design doc](docs/t3-session-titles.md).
+
 ## What the installer changes
 
 | Client | Configuration |
@@ -152,8 +171,9 @@ npx --yes github:panda-z519/agent-session-titles --gemini --lang en
 | DeepSeek Harness | Copies `dsh-session-titles` to `~/.dsh/plugins/`, writes a managed block into each target profile's `cordis.patch.yml` user layer that disables the built-in title providers and inserts the plugin by relative path (or only disables them when the plugin is already a bundle), and backs up the file first. To make the plugin visible in the plugin page, install it as a bundle instead (`dsh plugin … add link:…` plus `dsh.profile.bundles`), which requires deleting the managed block first. |
 | Antigravity | Copies `antigravity-session-titles` to `~/.gemini/config/plugins/`, saves language in `~/.gemini/antigravity-session-titles/config.json`, and renders `rules/AGENTS.md` inside the plugin. Never modifies `~/.gemini/config/config.json`; only scans global rule files read-only for conflicts. |
 | Gemini CLI | Copies `gemini-session-titles` to `~/.gemini/extensions/`, saves language in `~/.gemini/gemini-session-titles/config.json`, and renders `GEMINI.md` inside the extension. Only inspects `~/.gemini/settings.json` read-only for `ui.dynamicWindowTitle` and `tools.enableHooks`. |
+| T3 Code | Copies `t3-session-titles` to `~/.t3/plugins/`, saves language in `~/.t3/session-titles/config.json`, backs up `~/.t3/userdata/settings.json`, and registers the `agent-session-titles` entry under `mcpServers` without altering unrelated settings. |
 
-`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `DSH_HOME`, `GEMINI_CONFIG_DIR`, and `GEMINI_CLI_HOME` select non-default configuration directories.
+`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `DSH_HOME`, `GEMINI_CONFIG_DIR`, `GEMINI_CLI_HOME`, and `T3CODE_HOME` select non-default configuration directories.
 
 ## Verify the behavior
 
@@ -164,6 +184,7 @@ npx --yes github:panda-z519/agent-session-titles --gemini --lang en
 5. In DeepSeek Harness, restart the app and start a new local session. The sidebar should show a three-part title, and it should update when the Agent moves to the next phase. Inspect the session log for `session/title` events; `source.provider` should be `agent-session-titles`. After a manual rename, the next message should keep the edited segment and restore the others. A free-form title is preserved as a whole; rewriting it as three parts resumes updates. With the bundle install, **Plugins → Installed plugins** should also list a “Session titles” card where you toggle the row, edit `language` / `maxTitleBytes`, and uninstall.
 6. In Antigravity, start a new conversation right away (no restart required); `antigravity-session-titles` also appears in the Customizations page. The Agent invokes `set-title.mjs` to update the sidebar title through `ConversationService`. Inspect `~/.gemini/antigravity-session-titles/state/<conversation-id>.json` for segment locks and protection state; subagent conversations are skipped automatically.
 7. In Gemini CLI, restart `gemini` and start a session. Calling the `set_session_title` MCP tool refreshes the live terminal window title via OSC 0; if the Agent skips calling it on the first turn, `AfterAgent` writes a deterministic three-part fallback; `SessionEnd` persists the final title into the transcript's `summary` field for `--list-sessions` and `/resume`.
+8. In T3 Code, open a new root thread (across Antigravity, Codex, Claude Code, etc.). Calling `set_session_title` maintains the sidebar title with segment locks and free-form protection; inspect `~/.t3/session-titles/state/<thread-id>.json`. Subagents are skipped automatically.
 
 Historical Codex sessions re-enter title handling after a new user message. Sessions without a reliable plugin baseline may remain protected. The [Chinese usage guide](使用说明.md) has additional manual installation and troubleshooting details.
 
@@ -177,6 +198,7 @@ claude plugin uninstall claude-session-titles@agent-session-titles
 npx --yes github:panda-z519/agent-session-titles --remove-dsh
 npx --yes github:panda-z519/agent-session-titles --remove-antigravity
 npx --yes github:panda-z519/agent-session-titles --remove-gemini
+npx --yes github:panda-z519/agent-session-titles --remove-t3
 ```
 
 Run only the command for the client you installed. You can remove the write-access configuration separately. Existing session data and backups are kept. `--remove-dsh` removes the managed block and the plugin copy but keeps existing session titles; do not merely disable the plugin row, because the built-in title provider remains disabled by the user patch.

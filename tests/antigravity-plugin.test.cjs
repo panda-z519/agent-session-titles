@@ -542,3 +542,92 @@ test("跨端契约：Antigravity 与 Gemini 的 cleanup.mjs 保持完全同步�
   assert.deepEqual(parsed.claude, agyTitle.STATUS_ALIASES);
   assert.deepEqual(parsed.codex, agyTitle.STATUS_ALIASES);
 });
+
+test("Antigravity 中间段实施阶段提前定型锁定，且满 5 轮硬锁定不再改写", async () => {
+  const { handleHookPayload } = await importScript(path.join(AGY_SCRIPTS, "hook.mjs"));
+  const { executeSetTitle, parseCliArgs } = await importScript(path.join(AGY_SCRIPTS, "set-title.mjs"));
+  const dataDir = makeTempDir("agy-lock5-");
+  const convImpl = "agy-impl-lock-001";
+  const convTurn = "agy-turn-lock-002";
+  const server = await createMockConversationServer({
+    [convImpl]: {
+      id: convImpl,
+      metadata: { rootConversationId: convImpl, parentConversationId: "" },
+      annotations: { title: "Auto title" },
+      state: { summary: "优化中间段定型" },
+    },
+    [convTurn]: {
+      id: convTurn,
+      metadata: { rootConversationId: convTurn, parentConversationId: "" },
+      annotations: { title: "Auto title" },
+      state: { summary: "方案讨论" },
+    },
+  });
+
+  const makeEnv = (cid) => ({
+    ANTIGRAVITY_TITLE_DATA_DIR: dataDir,
+    ANTIGRAVITY_LS_ADDRESS: server.address,
+    ANTIGRAVITY_CSRF_TOKEN: "csrf-lock5-test",
+    ANTIGRAVITY_CONVERSATION_ID: cid,
+  });
+
+  try {
+    await handleHookPayload({ hookEventName: "SessionStart", conversationId: convImpl }, makeEnv(convImpl));
+    const s1 = await executeSetTitle({
+      args: parseCliArgs(["--status", "摸底", "--summary", "调研中间段问题", "--progress", "排查代码"]),
+      env: makeEnv(convImpl),
+    });
+    assert.equal(s1.title, "摸底｜调研中间段问题｜排查代码");
+    assert.equal(s1.summaryAutoLocked, false);
+
+    const s2 = await executeSetTitle({
+      args: parseCliArgs(["--status", "开发中", "--summary", "中间段 5 轮定型", "--progress", "修改状态机"]),
+      env: makeEnv(convImpl),
+    });
+    assert.equal(s2.title, "开发中｜中间段 5 轮定型｜修改状态机");
+    assert.equal(s2.summaryAutoLocked, true);
+
+    const s3 = await executeSetTitle({
+      args: parseCliArgs(["--status", "测试", "--summary", "试图改成单步测试", "--progress", "跑回归"]),
+      env: makeEnv(convImpl),
+    });
+    assert.equal(s3.title, "测试｜中间段 5 轮定型｜跑回归");
+    assert.equal(s3.summaryAutoLocked, true);
+
+    // 讨论阶段满 5 轮硬锁定
+    await handleHookPayload({ hookEventName: "SessionStart", conversationId: convTurn }, makeEnv(convTurn));
+    for (let turn = 1; turn <= 5; turn += 1) {
+      const r = await executeSetTitle({
+        args: parseCliArgs(["--status", "方案", "--summary", `方案迭代第${turn}版`, "--progress", `步骤${turn}`]),
+        env: makeEnv(convTurn),
+      });
+      assert.equal(r.summaryAutoLocked, turn === 5);
+    }
+    const r6 = await executeSetTitle({
+      args: parseCliArgs(["--status", "待确认", "--summary", "第6轮试图改写", "--progress", "等拍板"]),
+      env: makeEnv(convTurn),
+    });
+    assert.equal(r6.title, "待确认｜方案迭代第5版｜等拍板");
+    assert.equal(r6.summaryAutoLocked, true);
+  } finally {
+    await server.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity 跨语言手改包含自定义状态词时自动锁定 status 段", async () => {
+  const { createEmptyState, reconcileState } = await importScript(
+    path.join(AGY_SCRIPTS, "state.mjs"),
+  );
+  const next = reconcileState(
+    {
+      ...createEmptyState("conv-cross-lang-status"),
+      last_applied_title: "开发中｜主题｜实现",
+    },
+    "Reviewing | Custom Topic | Check PR",
+    "zh",
+  );
+  assert.equal(next.language, "en");
+  assert.equal(next.summary_auto_locked, true);
+  assert.deepEqual(next.locked_segments, ["status"]);
+});

@@ -312,3 +312,136 @@ test("Gemini CLI 防回归：单行 .jsonl 不被写坏、软链目录命中、�
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("Gemini CLI 按真实对话轮次（BeforeAgent）在 5 轮内定型，进入实施阶段提前锁定", async () => {
+  const { handleGeminiHook } = await importScript(path.join(GEMINI_SCRIPTS, "hook.mjs"));
+  const { updateSessionTitle } = await importScript(path.join(GEMINI_SCRIPTS, "state.mjs"));
+  const tempRoot = makeTempDir("gem-lock5-");
+  const dataDir = path.join(tempRoot, "data");
+  const workspace = path.join(tempRoot, "ws");
+  fs.mkdirSync(workspace, { recursive: true });
+  const env = { GEMINI_TITLE_DATA_DIR: dataDir, GEMINI_TITLE_TTY_PATH: path.join(tempRoot, "tty") };
+
+  try {
+    // 1. 实施阶段提前定型
+    const sidImpl = "gem-impl-001";
+    await handleGeminiHook({ hook_event_name: "SessionStart", session_id: sidImpl, cwd: workspace }, env);
+    await handleGeminiHook({ hook_event_name: "BeforeAgent", session_id: sidImpl, cwd: workspace, prompt: "先看看架构" }, env);
+    const r1 = await updateSessionTitle({
+      args: { session_id: sidImpl, status: "摸底", summary: "架构现状排查", progress: "读源码" },
+      cwd: workspace,
+      env,
+    });
+    assert.equal(r1.summaryAutoLocked, false);
+
+    await handleGeminiHook({ hook_event_name: "BeforeAgent", session_id: sidImpl, cwd: workspace, prompt: "开始改状态机" }, env);
+    const r2 = await updateSessionTitle({
+      args: { session_id: sidImpl, status: "开发中", summary: "中间段 5 轮定型", progress: "实现锁策略" },
+      cwd: workspace,
+      env,
+    });
+    assert.equal(r2.title, "开发中｜中间段 5 轮定型｜实现锁策略");
+    assert.equal(r2.summaryAutoLocked, true);
+
+    await handleGeminiHook({ hook_event_name: "BeforeAgent", session_id: sidImpl, cwd: workspace, prompt: "跑回归" }, env);
+    const r3 = await updateSessionTitle({
+      args: { session_id: sidImpl, status: "测试", summary: "单步测试操作", progress: "跑回归" },
+      cwd: workspace,
+      env,
+    });
+    assert.equal(r3.title, "测试｜中间段 5 轮定型｜跑回归");
+
+    // 2. 讨论阶段满 5 轮后硬锁定
+    const sidTurn = "gem-turn-002";
+    await handleGeminiHook({ hook_event_name: "SessionStart", session_id: sidTurn, cwd: workspace }, env);
+    for (let i = 1; i <= 5; i += 1) {
+      await handleGeminiHook({ hook_event_name: "BeforeAgent", session_id: sidTurn, cwd: workspace, prompt: `第${i}轮讨论` }, env);
+    }
+    const t5 = await updateSessionTitle({
+      args: { session_id: sidTurn, status: "方案", summary: "五轮定型方案", progress: "定稿" },
+      cwd: workspace,
+      env,
+    });
+    assert.equal(t5.summaryAutoLocked, true);
+
+    await handleGeminiHook({ hook_event_name: "BeforeAgent", session_id: sidTurn, cwd: workspace, prompt: "第6轮继续聊" }, env);
+    const t6 = await updateSessionTitle({
+      args: { session_id: sidTurn, status: "待确认", summary: "第6轮试图改写", progress: "等拍板" },
+      cwd: workspace,
+      env,
+    });
+    assert.equal(t6.title, "待确认｜五轮定型方案｜等拍板");
+    assert.equal(t6.summaryAutoLocked, true);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("Gemini CLI 回归：非法参数不污染轮次/自动锁定状态，跨语言自定义状态词自动锁 status", async () => {
+  const { handleGeminiHook } = await importScript(path.join(GEMINI_SCRIPTS, "hook.mjs"));
+  const { loadState, reconcileWithExternalSummary, stateFilePath, updateSessionTitle } =
+    await importScript(path.join(GEMINI_SCRIPTS, "state.mjs"));
+
+  const tempRoot = makeTempDir();
+  const dataDir = path.join(tempRoot, "data");
+  const workspace = path.join(tempRoot, "workspace");
+  fs.mkdirSync(workspace, { recursive: true });
+  const env = { GEMINI_TITLE_DATA_DIR: dataDir };
+
+  try {
+    // 1. 跨语言手改包含自定义状态词时锁定 status 段
+    const reconciled = reconcileWithExternalSummary(
+      {
+        version: 1,
+        session_id: "gem-cross-lang",
+        language: "zh",
+        cwd: workspace,
+        transcript_path: "",
+        last_applied_title: "开发中｜主题｜实现",
+        locked_segments: [],
+        summary_auto_locked: false,
+        user_turn_count: 2,
+        whole_name_protected: false,
+        protection_reason: null,
+        user_messages: [],
+      },
+      "Reviewing | Custom Topic | Check PR",
+    );
+    assert.equal(reconciled.language, "en");
+    assert.equal(reconciled.summary_auto_locked, true);
+    assert.deepEqual(reconciled.locked_segments, ["status"]);
+
+    // 2. 非法状态词调用不得修改持久化 user_turn_count 与 summary_auto_locked
+    const sid = "gem-invalid-no-pollute";
+    const transcriptPath = path.join(tempRoot, "session-invalid.json");
+    fs.writeFileSync(
+      transcriptPath,
+      JSON.stringify({
+        sessionId: sid,
+        messages: [
+          { type: "user", content: "第1轮" },
+          { type: "user", content: "第2轮" },
+          { type: "user", content: "第3轮" },
+          { type: "user", content: "第4轮" },
+          { type: "user", content: "第5轮" },
+          { type: "user", content: "第6轮" },
+        ],
+      }),
+    );
+    await handleGeminiHook(
+      { hook_event_name: "SessionStart", session_id: sid, cwd: workspace, transcript_path: transcriptPath },
+      env,
+    );
+    const bad = await updateSessionTitle({
+      args: { session_id: sid, status: "非法状态词", summary: "测试", progress: "校验" },
+      cwd: workspace,
+      env,
+    });
+    assert.equal(bad.ok, false);
+    const persisted = loadState(stateFilePath(dataDir, sid), sid, { language: "zh", cwd: workspace });
+    assert.equal(persisted.user_turn_count, 0);
+    assert.equal(persisted.summary_auto_locked, false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

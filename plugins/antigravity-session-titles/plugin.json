@@ -2,7 +2,7 @@
   "name": "antigravity-session-titles",
   "displayName": "Agent Session Titles",
   "description": "Maintain structured three-part session titles (Status | Session summary | Current progress) in Antigravity with segment locking and Chinese/English support.",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "homepage": "https://github.com/panda-z519/agent-session-titles",
   "repository": "https://github.com/panda-z519/agent-session-titles"
 }

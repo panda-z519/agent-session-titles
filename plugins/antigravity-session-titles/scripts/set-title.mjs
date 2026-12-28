@@ -23,7 +23,7 @@ import {
   stateFilePath,
   withSessionLock,
 } from "./state.mjs";
-import { mergeTitle } from "./title.mjs";
+import { mergeTitle, shouldAutoLockSummary, shouldLockSummaryBeforeMerge } from "./title.mjs";
 
 export function parseCliArgs(argv) {
   const result = {
@@ -151,13 +151,36 @@ export async function executeSetTitle({
       };
     }
 
+    const apiTurnCount =
+      typeof conversation?.state?.turnCount === "number" && conversation.state.turnCount > 0
+        ? conversation.state.turnCount
+        : typeof conversation?.state?.userMessageCount === "number" &&
+            conversation.state.userMessageCount > 0
+          ? conversation.state.userMessageCount
+          : null;
+    const turnCount =
+      apiTurnCount !== null
+        ? Math.max(reconciled.observed_turn_count || 0, apiTurnCount)
+        : (reconciled.observed_turn_count || 0) + 1;
+
+    const effectiveCurrentTitle = reconciled.last_applied_title ?? currentTitle;
+    const summaryAutoLockedBefore = shouldLockSummaryBeforeMerge({
+      currentTitle: effectiveCurrentTitle,
+      summaryAutoLocked: reconciled.summary_auto_locked,
+      turnCount,
+    });
+    const effectiveLocks =
+      summaryAutoLockedBefore && !reconciled.locked_segments.includes("initial_request")
+        ? [...reconciled.locked_segments, "initial_request"]
+        : reconciled.locked_segments;
+
     const fallbackMessages =
       typeof conversation?.state?.summary === "string" && conversation.state.summary.trim()
         ? [conversation.state.summary.trim()]
         : [];
     const merged = mergeTitle({
-      currentTitle: reconciled.last_applied_title ?? currentTitle,
-      locks: reconciled.locked_segments,
+      currentTitle: effectiveCurrentTitle,
+      locks: effectiveLocks,
       wholeProtected: false,
       args,
       language: activeLanguage,
@@ -181,18 +204,37 @@ export async function executeSetTitle({
       };
     }
 
+    reconciled.observed_turn_count = turnCount;
+    if (summaryAutoLockedBefore) {
+      reconciled.summary_auto_locked = true;
+    }
+
+    const userLocked = reconciled.locked_segments.map((segment) =>
+      segment === "initial_request" ? "summary" : segment,
+    );
+    const summaryAutoLockedAfter =
+      reconciled.summary_auto_locked ||
+      shouldAutoLockSummary({
+        status: merged.parts[0],
+        summary: merged.parts[1],
+        turnCount,
+        language: merged.language,
+      });
+
     const responseText = MESSAGES[merged.language] ?? activeText;
     if (merged.title === currentTitle) {
       reconciled.last_applied_title = merged.title;
+      reconciled.summary_auto_locked = summaryAutoLockedAfter;
       reconciled.language = merged.language;
       saveState(file, reconciled);
       return {
         ok: true,
         changed: false,
         title: merged.title,
-        locked: merged.locked,
+        locked: userLocked,
+        summaryAutoLocked: summaryAutoLockedAfter,
         language: merged.language,
-        message: responseText.unchanged(merged.title, merged.locked),
+        message: responseText.unchanged(merged.title, userLocked, summaryAutoLockedAfter),
       };
     }
 
@@ -210,6 +252,7 @@ export async function executeSetTitle({
     }
 
     reconciled.last_applied_title = merged.title;
+    reconciled.summary_auto_locked = summaryAutoLockedAfter;
     reconciled.language = merged.language;
     if (!hadAppliedBefore && reconciled.session_started_by_plugin) {
       // 仅对插件安装后新开会话的首次写入开启一次性自动起名守卫
@@ -221,10 +264,16 @@ export async function executeSetTitle({
       ok: true,
       changed: true,
       title: merged.title,
-      locked: merged.locked,
+      locked: userLocked,
+      summaryAutoLocked: summaryAutoLockedAfter,
       language: merged.language,
       truncated: Boolean(merged.truncated),
-      message: responseText.updated(merged.title, merged.locked, Boolean(merged.truncated)),
+      message: responseText.updated(
+        merged.title,
+        userLocked,
+        Boolean(merged.truncated),
+        summaryAutoLockedAfter,
+      ),
     };
   });
 }

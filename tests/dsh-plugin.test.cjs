@@ -296,3 +296,72 @@ test("超 80 字节时工具返回截断提醒且接受零歧义状态变体", a
   assert.ok(Buffer.byteLength(result.title, "utf8") <= 80);
   assert.match(result.note, /截断/);
 });
+
+test("DSH 中间段在进入实施阶段提前定型锁定，且满 5 轮硬锁定不再漂移", async () => {
+  const { apply } = await indexPromise;
+  const { ctx, tools, listeners, state } = createMockContext();
+  apply(ctx, { language: "zh", maxTitleBytes: 80 });
+
+  // 1. 实施阶段提前定型：第 1 轮摸底可改，第 2 轮进入「开发中」定型，第 3 轮试图改 summary 被锁定
+  const implEvents = [userEvent(1, "分析标题漂移问题")];
+  const sessionImpl = createSession(implEvents);
+  state.session = sessionImpl;
+  const r1 = await tools[0].execute(
+    { status: "摸底", summary: "标题漂移调研", progress: "查看现状" },
+    { agent: { session: sessionImpl }, signal: new AbortController().signal },
+  );
+  assert.equal(r1.title, "摸底｜标题漂移调研｜查看现状");
+  implEvents.push(titleEvent(2, r1.title, { kind: "provider", provider: "agent-session-titles" }));
+
+  implEvents.push(userEvent(3, "开始实现 5 轮定型"));
+  const r2 = await tools[0].execute(
+    { status: "开发中", summary: "中间段 5 轮定型", progress: "改状态机" },
+    { agent: { session: sessionImpl }, signal: new AbortController().signal },
+  );
+  assert.equal(r2.title, "开发中｜中间段 5 轮定型｜改状态机");
+  implEvents.push(titleEvent(4, r2.title, { kind: "provider", provider: "agent-session-titles" }));
+
+  implEvents.push(userEvent(5, "跑回归测试"));
+  const r3 = await tools[0].execute(
+    { status: "测试", summary: "单步测试操作", progress: "跑回归" },
+    { agent: { session: sessionImpl }, signal: new AbortController().signal },
+  );
+  assert.equal(r3.title, "测试｜中间段 5 轮定型｜跑回归");
+
+  // 2. 讨论阶段满 5 轮后硬锁定：第 6 轮再改 summary 必须忽略
+  state.title = undefined;
+  const turnEvents = [
+    userEvent(1, "先聊架构"),
+    userEvent(2, "对比方案"),
+    userEvent(3, "讨论边界"),
+    userEvent(4, "确认细节"),
+    userEvent(5, "定方案"),
+  ];
+  const sessionTurns = createSession(turnEvents);
+  state.session = sessionTurns;
+  const t5 = await tools[0].execute(
+    { status: "方案", summary: "最终架构定稿", progress: "形成方案" },
+    { agent: { session: sessionTurns }, signal: new AbortController().signal },
+  );
+  assert.equal(t5.title, "方案｜最终架构定稿｜形成方案");
+  turnEvents.push(titleEvent(6, t5.title, { kind: "provider", provider: "agent-session-titles" }));
+
+  turnEvents.push(userEvent(7, "再确认一个问题"));
+  const t6 = await tools[0].execute(
+    { status: "待确认", summary: "试图第 6 轮改写", progress: "等确认" },
+    { agent: { session: sessionTurns }, signal: new AbortController().signal },
+  );
+  assert.equal(t6.title, "待确认｜最终架构定稿｜等确认");
+
+  // 3. 第 5 轮定型锁定后，即使中间段字数偏长，第 6 轮新用户消息也不应触发 watcher 覆写
+  const longLockedTitle = "方案｜这是一段超过十二个汉字的定型中间段｜整理";
+  turnEvents.push(titleEvent(8, longLockedTitle, { kind: "provider", provider: "agent-session-titles" }));
+  state.title = { title: longLockedTitle, source: { kind: "provider", provider: "agent-session-titles" } };
+  const refreshBefore = state.refreshCalls;
+  const userMsg8 = userEvent(9, "第 7 轮消息");
+  turnEvents.push(userMsg8);
+  // 触发 watcher
+  listeners.get("session/event")(sessionTurns, userMsg8);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(state.refreshCalls, refreshBefore);
+});

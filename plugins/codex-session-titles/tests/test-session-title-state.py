@@ -627,6 +627,59 @@ class SessionTitleStateTests(unittest.TestCase):
         self.assertTrue(active_old_lock.exists())
         self.assertTrue((self.title_dir / f"{active_id}.state.json").exists())
 
+    def test_middle_refines_within_five_turns_and_locks_on_implementation_or_turn_five(self) -> None:
+        # 1. 摸底阶段允许收窄中间段，进入「开发中」自动锁定，之后再写新中间段被忽略
+        sid_impl = "codex-impl-lock"
+        self.add_thread(sid_impl, "Codex 自动起名")
+        self.run_hook("SessionStart", sid_impl, "startup")
+        self.run_hook("UserPromptSubmit", sid_impl)
+        self.write_title(sid_impl, "摸底｜初版需求摸底｜梳理目录")
+        self.run_hook("Stop", sid_impl)
+        self.assertEqual(self.get_name(sid_impl), "摸底｜初版需求摸底｜梳理目录")
+        self.assertNotIn("initial_request", self.read_state(sid_impl)["locked_segments"])
+
+        self.run_hook("UserPromptSubmit", sid_impl)
+        self.write_title(sid_impl, "开发中｜核心改动 5 轮定型｜改造钩子")
+        self.run_hook("Stop", sid_impl)
+        self.assertEqual(self.get_name(sid_impl), "开发中｜核心改动 5 轮定型｜改造钩子")
+        self.assertIn("initial_request", self.read_state(sid_impl)["locked_segments"])
+
+        self.run_hook("UserPromptSubmit", sid_impl)
+        self.write_title(sid_impl, "测试｜试图漂移成测试名｜跑测试")
+        self.run_hook("Stop", sid_impl)
+        self.assertEqual(self.get_name(sid_impl), "测试｜核心改动 5 轮定型｜跑测试")
+
+        # 2. 一直停在方案讨论阶段，满 5 轮自动锁定，第 6 轮试图改写被忽略
+        sid_turn = "codex-turn-lock"
+        self.add_thread(sid_turn, "Codex 自动起名")
+        self.run_hook("SessionStart", sid_turn, "startup")
+        for turn in range(1, 6):
+            self.run_hook("UserPromptSubmit", sid_turn)
+            self.write_title(sid_turn, f"方案｜讨论第{turn}版核心改动｜细化步骤{turn}")
+            self.run_hook("Stop", sid_turn)
+        self.assertEqual(self.get_name(sid_turn), "方案｜讨论第5版核心改动｜细化步骤5")
+        self.assertIn("initial_request", self.read_state(sid_turn)["locked_segments"])
+
+        self.run_hook("UserPromptSubmit", sid_turn)
+        self.write_title(sid_turn, "待确认｜第6轮试图改写｜等拍板")
+        self.run_hook("Stop", sid_turn)
+        self.assertEqual(self.get_name(sid_turn), "待确认｜讨论第5版核心改动｜等拍板")
+
+        # 3. 第 5 轮遗留的 .txt 在第 6 轮 UserPromptSubmit 补偿同步时，不能吞掉第 5 轮定型中间段
+        sid_comp = "codex-turn5-comp"
+        self.add_thread(sid_comp, "Codex 自动起名")
+        self.run_hook("SessionStart", sid_comp, "startup")
+        for turn in range(1, 5):
+            self.run_hook("UserPromptSubmit", sid_comp)
+            self.write_title(sid_comp, f"方案｜第{turn}轮讨论｜步骤{turn}")
+            self.run_hook("Stop", sid_comp)
+        # 第 5 轮发消息并写了 .txt，但假设 Stop 漏跑，留到第 6 轮 UserPromptSubmit 补偿
+        self.run_hook("UserPromptSubmit", sid_comp)
+        self.write_title(sid_comp, "方案｜第5轮最终定型｜确认方案")
+        self.run_hook("UserPromptSubmit", sid_comp)
+        self.assertEqual(self.get_name(sid_comp), "方案｜第5轮最终定型｜确认方案")
+        self.assertIn("initial_request", self.read_state(sid_comp)["locked_segments"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

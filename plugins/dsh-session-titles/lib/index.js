@@ -19,6 +19,7 @@ import {
   mergeTitle,
   normalizeText,
   parseTitle,
+  shouldLockSummaryBeforeMerge,
   summarizeConversation,
 } from "./title.js";
 import { MESSAGES, errorMessage } from "./messages.js";
@@ -90,10 +91,10 @@ function writeDiagnostic(runtime) {
 }
 
 function emptyState() {
-  return { lastAuto: null, locks: [], whole: false };
+  return { lastAuto: null, locks: [], whole: false, summaryAutoLocked: false, userTurns: 0 };
 }
 
-/** 从 Session 日志增量折叠标题状态。 */
+/** 从 Session 日志增量折叠标题状态（同步统计人类用户消息轮次以确定性推导 5 轮定型锁）。 */
 export function foldTitleState(runtime, session) {
   const events = session.snapshotEvents();
   const cached = runtime.foldCache.get(session);
@@ -107,12 +108,19 @@ export function foldTitleState(runtime, session) {
     state = cached.state;
     index = cached.length;
   }
+  let userTurns = state.userTurns ?? 0;
   for (; index < events.length; index += 1) {
     const event = events[index];
-    if (event.type === "session/title") {
-      state = foldTitleStateEvent(state, event.data);
+    if (event.type === "user/message" && event.data?.source?.kind === "user") {
+      userTurns += 1;
+    } else if (event.type === "session/title") {
+      state = foldTitleStateEvent(state, event.data, {
+        turnCount: userTurns,
+        ourProviderId: PROVIDER_ID,
+      });
     }
   }
+  state = { ...state, userTurns };
   runtime.foldCache.set(session, {
     length: events.length,
     lastSeq: events[events.length - 1]?.seq,
@@ -193,8 +201,15 @@ function registerProvider(ctx, runtime) {
             const parsed = parseTitle(current.title);
             if (parsed !== null) {
               const state = foldTitleState(runtime, request.session);
+              const turnCount = Math.max(state.userTurns ?? 0, (request.messages ?? []).length);
+              const summaryLocked = shouldLockSummaryBeforeMerge({
+                currentTitle: current.title,
+                summaryAutoLocked: state.summaryAutoLocked,
+                turnCount,
+              });
               if (
                 !state.locks.includes("initial_request") &&
+                !summaryLocked &&
                 looksLikeBadTopic(parsed.parts[1], parsed.language)
               ) {
                 const texts = (request.messages ?? []).map((message) => message.text);
@@ -320,9 +335,19 @@ function registerTool(ctx, runtime) {
         }
         const current = ctx.sessionTitle.get(session);
         const messages = allUserMessages(session);
+        const turnCount = Math.max(state.userTurns ?? 0, messages.length);
+        const summaryAutoLocked = shouldLockSummaryBeforeMerge({
+          currentTitle: current?.title ?? "",
+          summaryAutoLocked: state.summaryAutoLocked,
+          turnCount,
+        });
+        const effectiveState =
+          summaryAutoLocked && !state.locks.includes("initial_request")
+            ? { ...state, locks: [...state.locks, "initial_request"] }
+            : state;
         const merged = mergeTitle({
           current,
-          state,
+          state: effectiveState,
           args,
           language: settings.language,
           maxBytes: settings.maxBytes,
@@ -425,9 +450,15 @@ function registerWatcher(ctx, runtime) {
     let badTopic = false;
     if (current.source?.kind === "provider" && current.source.provider === PROVIDER_ID) {
       const parsed = parseTitle(current.title);
+      const summaryLocked = shouldLockSummaryBeforeMerge({
+        currentTitle: current.title,
+        summaryAutoLocked: state.summaryAutoLocked,
+        turnCount: state.userTurns ?? 0,
+      });
       badTopic =
         parsed !== null &&
         !state.locks.includes("initial_request") &&
+        !summaryLocked &&
         looksLikeBadTopic(parsed.parts[1], parsed.language);
     }
     const needsRefresh =

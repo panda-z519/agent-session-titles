@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-titles",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "description": "三段式 DSH 会话标题：状态｜会话摘要｜当前进展",
   "type": "module",
   "main": "lib/index.js",

@@ -174,7 +174,11 @@ def load_state(path: Path, session_id: str) -> tuple[str, dict[str, Any] | None]
         return "missing", None
     except (OSError, UnicodeError, json.JSONDecodeError):
         return "error", None
-    return ("ok", state) if valid_state(state, session_id) else ("error", None)
+    if not valid_state(state, session_id):
+        return "error", None
+    if not isinstance(state.get("user_turn_count"), int) or state["user_turn_count"] < 0:
+        state["user_turn_count"] = 0
+    return "ok", state
 
 
 def write_state(path: Path, state: dict[str, Any]) -> bool:

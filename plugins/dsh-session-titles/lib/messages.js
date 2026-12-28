@@ -3,20 +3,20 @@
 export const MESSAGES = {
   zh: {
     toolDescription:
-      "维护会话三段式标题：状态｜会话摘要｜当前进展。整条标题默认上限 80 字节（中文共约 24 字：摘要 4–8 字、进展 6–12 字）；理解需求后（含纯聊天）尽早调用一次以替换「刚开始」，主题或阶段明显变化时更新。标题仍准确时不要调用。",
+      "维护会话三段式标题：状态｜核心改动｜当前进展。整条标题默认上限 80 字节（中文共约 24 字：核心改动 4–8 字、进展 6–12 字）；中间段写整个会话的核心功能改动描述，前 5 轮内定型，进入开发中/测试/修复/已完成或满 5 轮后自动锁定不再改动，常规推进阶段不传 summary。标题仍准确时不要调用。",
     statusDescription: "状态词：聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置",
     progressDescription: "当前进展，简短词组（建议 6–12 字，不要包含分隔符）",
     summaryDescription:
-      "整个会话的简短总结（建议 4–8 字，如「DSH 标题插件」）；首次调用时提供，主题明显变化时更新",
+      "整个会话的核心功能改动描述（建议 4–8 字，如「接入 DSH 标题插件」）；首次调用时提供，仅前 5 轮内目标更明确时修正，定型后无需再传",
     legacyInitialDescription: "旧字段，可省略；新调用请使用 summary",
     section: [
       "## 会话标题",
-      "本会话标题采用「状态｜会话摘要｜当前进展」三段式（默认上限 80 字节，中文整条不超过约 24 字）。",
+      "本会话标题采用「状态｜核心改动｜当前进展」三段式（默认上限 80 字节，中文整条不超过约 24 字）。",
       "- 状态从 聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置 中选择；闲聊/问答用「聊天」。",
-      "- 中间段用 4–8 字总结整个会话在做什么；进展用 6–12 字概括当前阶段；不要照抄用户原句，不要写成完整句子，不要以「的/了/吗」结尾。",
-      "- 示例：开发中｜DSH 标题插件｜实现 provider；测试｜登录页样式修复｜跑回归；聊天｜周会纪要｜整理要点。",
-      "- 理解用户需求后的首轮（即使只是闲聊或简单问答，也不要停留在「刚开始」）必须调用一次 set_session_title；之后仅在会话主题或阶段明显变化时更新，标题仍准确时不要重复调用。",
-      "- 手动改过的段会被锁定；工具结果会说明保留了哪些段或是否因长度截断，按结果调整，不要反复覆盖。",
+      "- 中间段用 4–8 字概括整个会话的核心功能改动（纯问答写核心议题），5 轮内定型；进入开发中/测试/修复/已完成或满 5 轮后自动锁定不再改；常规推进只更新状态和进展，不要传 summary。",
+      "- 示例：开发中｜接入 DSH 标题插件｜实现 provider；测试｜修复登录页样式｜跑回归；聊天｜周会纪要｜整理要点。",
+      "- 理解用户需求后的首轮（即使只是闲聊或简单问答，也不要停留在「刚开始」）必须调用一次 set_session_title；之后仅在阶段明显变化时更新，标题仍准确时不要重复调用。",
+      "- 手动改过的段与已定型中间段会被锁定；工具结果会说明保留了哪些段或是否因长度截断，按结果调整，不要反复覆盖。",
     ].join("\n"),
     whole: "当前标题是自由格式，已整体保留；要恢复自动维护，请先手动改成三段式。",
     statusInvalid: "状态词不合法；请使用：聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置。",
@@ -36,21 +36,21 @@ export const MESSAGES = {
   },
   en: {
     toolDescription:
-      "Maintain the session's three-part title: Status | Session summary | Current progress (default limit 80 bytes). Call once as soon as you understand the request (including chat-only turns) to replace Starting, and update when the topic or phase changes significantly. Do not call while accurate.",
+      "Maintain the session's three-part title: Status | Core change | Current progress (default limit 80 bytes). The middle segment captures the core functional change and auto-locks once entering Building/Testing/Fixing/Completed or by turn 5; omit summary on routine phase updates. Do not call while accurate.",
     statusDescription:
       "Status word: Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused",
     progressDescription: "Current progress, a short phrase without separators",
     summaryDescription:
-      "A short summary of the whole session (2–6 words, e.g. \"DSH session titles\"); provide it on the first call and update it when the topic changes",
+      "Concise core functional change of the whole session (2–6 words, e.g. \"Add DSH title plugin\"); provide on the first call, refine only within 5 turns before it locks, and omit once finalized",
     legacyInitialDescription: "Legacy field; omit it and use summary in new calls",
     section: [
       "## Session title",
-      "This session uses a three-part title: Status | Session summary | Current progress (default 80-byte limit).",
+      "This session uses a three-part title: Status | Core change | Current progress (default 80-byte limit).",
       "- Choose Status from Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused; use Chatting for casual conversation or Q&A.",
-      "- Keep the middle part to a concise 2–6 word summary of what the whole session is doing; do not copy the user's sentence or write a full sentence.",
-      "- Examples: Building | DSH session titles | Implement provider; Testing | Login page fix | Run regression; Chatting | Weekly notes | Summarize.",
-      "- Call set_session_title on the first turn once you understand the request (even for chat-only Q&A, so it does not stay on Starting), and whenever the topic or phase changes significantly. Do not call it while the title is still accurate.",
-      "- Segments you edit manually are locked; the tool result names preserved segments or truncation notes. Follow it instead of overwriting repeatedly.",
+      "- Keep the middle part to a concise 2–6 word description of the core functional change (or core topic for Q&A). Finalize it within 5 turns; it locks automatically upon entering Building/Testing/Fixing/Completed or by turn 5. Omit summary on routine progress updates.",
+      "- Examples: Building | Add DSH title plugin | Implement provider; Testing | Fix login page CSS | Run regression; Chatting | Weekly notes | Summarize.",
+      "- Call set_session_title on the first turn once you understand the request (even for chat-only Q&A, so it does not stay on Starting), and whenever the phase changes significantly. Do not call it while the title is still accurate.",
+      "- Manually edited segments and finalized middle segments are locked; follow the tool result instead of overwriting repeatedly.",
     ].join("\n"),
     whole:
       "The current title is free-form and was preserved as a whole. Rewrite it as a three-part title to resume automatic maintenance.",

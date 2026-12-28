@@ -28,6 +28,7 @@ from title_rules import (  # noqa: E402
     GENERIC_INITIAL_REQUEST,
     INITIAL_PROGRESS,
     INITIAL_STATUSES,
+    SUMMARY_LOCK_MAX_TURNS,
     VALID_STATUSES,
     extract_initial_request,
     format_title,
@@ -37,6 +38,7 @@ from title_rules import (  # noqa: E402
     normalize_status,
     parse_title,
     protected_context,
+    should_auto_lock_middle,
     writing_guidance,
 )
 
@@ -60,6 +62,7 @@ def new_state(
     language: str,
     *,
     middle_provisional: bool = False,
+    user_turn_count: int = 0,
 ) -> dict[str, Any]:
     return {
         "version": STATE_VERSION,
@@ -70,6 +73,7 @@ def new_state(
         "locked_parts": [False, not middle_provisional, False],
         "pending_request": None,
         "middle_provisional": middle_provisional,
+        "user_turn_count": user_turn_count,
         "applied_sync_pending": False,
         "whole_name_protected": False,
         "protection_reason": None,
@@ -326,10 +330,15 @@ def accept_instant_title(
     for index in range(3):
         if not state["locked_parts"][index]:
             effective[index] = requested[index]
-    if state["middle_provisional"]:
+    if state["middle_provisional"] and should_auto_lock_middle(
+        effective[0],
+        effective[1],
+        int(state.get("user_turn_count") or 0),
+        language,
+    ):
         state["middle_provisional"] = False
         state["locked_parts"][1] = True
-    state["confirmed_parts"] = requested.copy()
+    state["confirmed_parts"] = effective.copy()
     state["pending_request"] = None
     state["applied_sync_pending"] = True
     return True
@@ -445,13 +454,28 @@ def process_user_prompt(
         return
 
     requested_result, requested = read_requested_title(title_file, language)
+    turn_for_pending = 1
     if state is not None:
+        prev_turns = int(state.get("user_turn_count") or 0)
+        # 1. 先按上一轮的轮次结算上一轮桌面端即时写入或外部改名
         if bootstrapped:
             changed = True
         else:
             changed = accept_instant_title(
                 state, current, requested, language
             ) or reconcile_current_title(state, current, language)
+        # 2. 若本轮已超过 5 轮且上一轮无待落盘的 .txt，先锁死中间段防止后续绕过
+        next_turns = prev_turns + 1
+        state["user_turn_count"] = next_turns
+        turn_for_pending = prev_turns if (requested_result == "ok" and prev_turns > 0) else next_turns
+        if (
+            turn_for_pending > SUMMARY_LOCK_MAX_TURNS
+            and state["middle_provisional"]
+            and state["effective_parts"] is not None
+        ):
+            state["middle_provisional"] = False
+            state["locked_parts"][1] = True
+        changed = True
         saved, legacy_saved = persist_reconciled_state(
             state_file, applied_file, state, changed
         )
@@ -489,15 +513,16 @@ def process_user_prompt(
 
     newly_initialized = state is None
     if newly_initialized:
-        state = new_state(
-            session_id,
-            language,
-            middle_provisional=not title_file_requested,
-        )
         desired = requested.copy()
         if desired[0] not in VALID_STATUSES[language]:
             emit("UserPromptSubmit", context=invalid_file_context(title_file, language))
             return
+        state = new_state(
+            session_id,
+            language,
+            middle_provisional=True,
+            user_turn_count=1,
+        )
         state["effective_parts"] = desired.copy()
     else:
         desired = requested_parts_for_state(state, requested, language)
@@ -508,7 +533,11 @@ def process_user_prompt(
     pending = state["pending_request"]
     pending_middle_finalization = bool(pending and pending.get("finalize_middle", False))
     finalize_middle_requested = state["middle_provisional"] and (
-        title_file_requested or pending_middle_finalization
+        pending_middle_finalization
+        or (
+            title_file_requested
+            and should_auto_lock_middle(desired[0], desired[1], turn_for_pending, language)
+        )
     )
 
     shown = parse_title(current, language) if current else None

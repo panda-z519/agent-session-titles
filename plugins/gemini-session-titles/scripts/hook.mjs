@@ -88,6 +88,7 @@ export async function handleGeminiHook(payload, env = process.env) {
       }) ?? createEmptyState(sessionId, { language: config.language, cwd, transcriptPath });
       if (cwd) current.cwd = cwd;
       if (transcriptPath) current.transcript_path = transcriptPath;
+      current.user_turn_count = (current.user_turn_count || 0) + 1;
       if (prompt && !current.user_messages.includes(prompt)) {
         current.user_messages.push(prompt);
       }

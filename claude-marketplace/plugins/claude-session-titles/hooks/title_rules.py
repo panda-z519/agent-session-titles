@@ -69,6 +69,19 @@ PART_NAMES = {
     "en": ("status", "initial request", "current progress"),
 }
 MAX_TITLE_LENGTH = 100
+SUMMARY_LOCK_MAX_TURNS = 5
+IMPLEMENTATION_STATUSES = {
+    "zh": frozenset({"开发中", "测试", "修复", "已完成"}),
+    "en": frozenset({"Building", "Testing", "Fixing", "Completed"}),
+}
+GENERIC_SUMMARIES = {
+    "zh": frozenset(
+        {"当前任务", "新会话", "任务", "问题", "方案", "项目", "会话", "标题", "工作", "需求", "处理首条请求"}
+    ),
+    "en": frozenset(
+        {"current task", "new session", "task", "issue", "problem", "work", "project", "session", "title", "handle first request"}
+    ),
+}
 INITIAL_REQUEST_LIMITS = {"zh": 28, "en": 44}
 
 CONTROL_CHARACTER_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
@@ -141,6 +154,24 @@ def valid_parts(value: Any, language: str) -> bool:
         and all(isinstance(part, str) and part.strip() for part in value)
         and len(TITLE_SEPARATORS[language].join(value)) <= MAX_TITLE_LENGTH
     )
+
+
+def should_auto_lock_middle(
+    status: str,
+    middle: str,
+    turn_count: int,
+    language: str,
+) -> bool:
+    """实施阶段（且非泛泛占位词）提前定型锁定，或满 5 轮硬上限兜底锁定。"""
+    text = middle.strip()
+    if not text:
+        return False
+    canonical_status = normalize_status(status, language)
+    generic = GENERIC_SUMMARIES.get(language, GENERIC_SUMMARIES["zh"])
+    is_generic = (text.casefold() if language == "en" else text) in generic
+    if canonical_status in IMPLEMENTATION_STATUSES.get(language, IMPLEMENTATION_STATUSES["zh"]) and not is_generic:
+        return True
+    return turn_count >= SUMMARY_LOCK_MAX_TURNS
 
 
 def extract_initial_request(prompt_value: Any, language: str) -> str:
@@ -220,18 +251,18 @@ def writing_guidance(
     provisional = state is None or state["middle_provisional"]
     if language == "en":
         provisional_context = (
-            "The initial-request part is provisional and may be refined once from the "
-            "current task, then it becomes fixed. This session has no confirmed title yet: "
-            "write the file once before replying, even if this turn is only conversation "
-            "and uses no other tool. "
+            "The middle part captures the core functional change of the whole session; "
+            "refine it within 5 turns—it auto-locks upon entering Building/Testing/Fixing/Completed or by turn 5. "
+            "This session has no finalized core change yet: write the file once before replying, "
+            "even if this turn is only conversation and uses no other tool. "
             if provisional
-            else "Keep the established initial-request part unchanged. "
+            else "Keep the finalized core-change middle part unchanged. "
         )
         return (
             f"Session title file: {title_file}. {lock_context}{provisional_context}When the "
             "phase or progress changes, overwrite this file with the Write tool as early as "
             'possible in the turn with one line in the form "'
-            'Status | Initial request | Current progress". The desktop app applies '
+            'Status | Core change | Current progress". The desktop app applies '
             "it immediately; the CLI applies it on the next UserPromptSubmit. For unlocked "
             "automatic status updates, use Chatting, Scoping, Planning, Building, Testing, "
             "Fixing, Awaiting confirmation, Completed, or Paused; use Chatting for casual "
@@ -240,16 +271,15 @@ def writing_guidance(
             "accurate. Do not mention title updates to the user."
         )
     provisional_context = (
-        "初始需求目前只是临时短名，可根据本轮真实任务精炼一次，"
-        "随后固定。本会话还没有正式标题：即使只是聊天、"
-        "只回复不用其他工具，也要在回复前先写一次。"
+        "中间段概括整个会话的核心功能改动，在 5 轮内定型（进入开发中/测试/修复/已完成或满 5 轮自动锁定不再改）。"
+        "本会话中间段尚未定型：即使只是聊天、只回复不用其他工具，也要在回复前先写一次。"
         if provisional
-        else "已建立的初始需求保持不变。"
+        else "已定型的核心改动中间段保持不变。"
     )
     return (
         f"会话标题文件：{title_file}。{lock_context}{provisional_context}"
         "阶段或进展变化时，在本轮尽早用 Write 工具覆盖写入一行"
-        "「状态｜初始需求｜当前进展」；桌面端写入后立即生效，"
+        "「状态｜核心改动｜当前进展」；桌面端写入后立即生效，"
         "命令行在下一次提交消息时应用。未锁定的自动状态更新从聊天、摸底、方案、"
         "开发中、测试、修复、待确认、已完成、搁置中选择；"
         "闲聊或问答、不需要动手干活时用「聊天」。"

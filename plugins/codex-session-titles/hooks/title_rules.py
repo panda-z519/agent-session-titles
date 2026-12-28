@@ -55,6 +55,19 @@ STATUS_ALIASES = {
 }
 MAX_TITLE_CHARS = 60
 TITLE_SEGMENTS = ("status", "initial_request", "progress")
+SUMMARY_LOCK_MAX_TURNS = 5
+IMPLEMENTATION_STATUSES = {
+    "zh": frozenset({"开发中", "测试", "修复", "已完成"}),
+    "en": frozenset({"Building", "Testing", "Fixing", "Completed"}),
+}
+GENERIC_SUMMARIES = {
+    "zh": frozenset(
+        {"当前任务", "新会话", "任务", "问题", "方案", "项目", "会话", "标题", "工作", "需求", "无项目会话"}
+    ),
+    "en": frozenset(
+        {"current task", "new session", "task", "issue", "problem", "work", "project", "session", "title", "general session"}
+    ),
+}
 TITLE_SEPARATORS = {"zh": "｜", "en": " | "}
 PROJECTLESS_TITLES = {"zh": "摸底｜新会话", "en": "Scoping | New session"}
 NO_BRANCH_NAMES = {"zh": "无分支", "en": "no branch"}
@@ -160,6 +173,24 @@ def format_requested_title(value: str, language: str) -> str:
     return fit_three_part_title(normalized_parts, language, MAX_TITLE_CHARS)
 
 
+def should_auto_lock_middle(
+    status: str,
+    middle: str,
+    turn_count: int,
+    language: str,
+) -> bool:
+    """实施阶段（且非泛泛占位词）提前定型锁定，或满 5 轮硬上限兜底锁定。"""
+    text = middle.strip()
+    if not text:
+        return False
+    canonical_status = normalize_status(status, language)
+    generic = GENERIC_SUMMARIES.get(language, GENERIC_SUMMARIES["zh"])
+    is_generic = (text.casefold() if language == "en" else text) in generic
+    if canonical_status in IMPLEMENTATION_STATUSES.get(language, IMPLEMENTATION_STATUSES["zh"]) and not is_generic:
+        return True
+    return turn_count >= SUMMARY_LOCK_MAX_TURNS
+
+
 def protected_segments(state: dict[str, Any]) -> set[str]:
     values = state.get("locked_segments", [])
     if not isinstance(values, list):
@@ -242,10 +273,10 @@ def context_for_state(
                 f"Current name: {current or 'Codex has not generated an initial title yet'}; "
                 f"title file: {title_file}. As soon as you understand the initial request, "
                 "use a file-writing tool to write one line in the format "
-                '"Status | Initial request | Current progress". '
-                f"{STATUS_GUIDANCE['en']}Keep the middle part concise (<= 6 words) and unchanged once it captures the "
-                "user's initial request, and update the final part whenever the phase or "
-                "progress changes (keep total title <= 60 chars). Write during the work instead of waiting for the final "
+                '"Status | Core change | Current progress". '
+                f"{STATUS_GUIDANCE['en']}Use the middle part (<= 6 words) for the core functional change of the whole session; "
+                "finalize it within 5 turns (auto-locked upon entering Building/Testing/Fixing/Completed or by turn 5), "
+                "and only update status and progress afterward (keep total title <= 60 chars). Write during the work instead of waiting for the final "
                 "response; even if this turn is only conversation and uses no other tool, "
                 "write the file once before replying. The hook synchronizes after the "
                 f"file-writing tool completes.{invalid}"
@@ -259,9 +290,10 @@ def context_for_state(
         return (
             f"Current session name: {current}; title file: {title_file}. When the topic or phase "
             "changes significantly, use a file-writing tool to write one line in the format "
-            '"Status | Initial request | Current progress". '
-            f"{STATUS_GUIDANCE['en']}Keep the middle part concise (<= 6 words) and unchanged once it captures the "
-            "user's initial request, and update the final part with the current progress (total <= 60 chars). "
+            '"Status | Core change | Current progress". '
+            f"{STATUS_GUIDANCE['en']}Use the middle part (<= 6 words) for the core functional change of the whole session; "
+            "finalize it within 5 turns (auto-locked upon entering Building/Testing/Fixing/Completed or by turn 5), "
+            "and update only status and progress once locked (total <= 60 chars). "
             "Write during the work instead of waiting for the final response; do not rewrite "
             f"an accurate title.{invalid}"
         )
@@ -287,9 +319,9 @@ def context_for_state(
             f"{prompt}初始化中：等待 Codex 初始标题稳定。"
             f"当前名称：{current or 'Codex 尚未生成初始标题'}；标题文件：{title_file}。"
             "一旦理解用户的初始需求，就用写入文件的工具写一行"
-            f"「状态｜初始需求｜当前进展」；{STATUS_GUIDANCE['zh']}"
-            "阶段或进展变化时及时更新末段。"
-            "中间段用简短词组（16 字以内）概括用户最初要解决的问题并保持不变，整条标题不超过 60 字。"
+            f"「状态｜核心改动｜当前进展」；{STATUS_GUIDANCE['zh']}"
+            "中间段用简短词组（16 字以内）概括整个会话的核心功能改动，在 5 轮内定型（进入开发中/测试/修复/已完成或满 5 轮自动锁定不再改）；"
+            "末段随阶段或进展变化更新，整条标题不超过 60 字。"
             "在工作过程中写入，不要等最终回复；即使本轮只是聊天、只回复不用其他工具，"
             f"也要在回复前先写一次。写入工具完成后钩子会立即同步。{invalid}"
         )
@@ -302,8 +334,8 @@ def context_for_state(
     return (
         f"当前会话名：{current}；标题文件：{title_file}。"
         "主题或阶段明显变化时，"
-        f"用写入文件的工具写一行「状态｜初始需求｜当前进展」；{STATUS_GUIDANCE['zh']}"
-        "中间段用简短词组（16 字以内）概括用户最初要解决的问题并保持不变；末段概括目前进展，整条标题不超过 60 字。"
+        f"用写入文件的工具写一行「状态｜核心改动｜当前进展」；{STATUS_GUIDANCE['zh']}"
+        "中间段用简短词组（16 字以内）概括整个会话的核心功能改动，5 轮内定型（进入开发中/测试/修复/已完成或满 5 轮自动锁定不再改）；末段概括目前进展，整条标题不超过 60 字。"
         f"在工作过程中及时写入，不要等最终回复；标题仍准确时不要重复写。{invalid}"
     )
 

@@ -4,10 +4,10 @@
 
 [![LINUX DO](https://img.shields.io/badge/LINUX_DO-community-1a1a1a)](https://linux.do)
 
-为 **Codex**、**Claude Code**、**DeepSeek Harness**、**Antigravity** 和开源 **Gemini CLI** 的本地会话维护可选中文或英文的三段式标题：
+为 **Codex**、**Claude Code**、**DeepSeek Harness**、**Antigravity**、开源 **Gemini CLI** 和 **T3 Code** 的本地会话维护可选中文或英文的三段式标题：
 
 ```text
-状态｜初始需求｜当前进展
+状态｜核心改动｜当前进展
 开发中｜会话标题自动化｜适配双端安装器
 Building | Session titles | Add bilingual support
 ```
@@ -16,7 +16,7 @@ Building | Session titles | Add bilingual support
 
 上图为 Codex CLI：每轮对话后，窗口标题和底部状态栏的会话标题随进展即时刷新。
 
-中间段保留用户最初要解决的问题；DeepSeek Harness、Antigravity 和 Gemini CLI 的中间段按整个会话做简短摘要，而不是只复述首条需求。状态和末段在阶段变化时更新，无须等整个回合结束。当前支持的自动状态为「聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置」。用户手动修改哪一段，插件就保留并锁定哪一段，其余段继续自动更新；手动状态词可以不在自动状态列表中。标题只有这三段，工作树和无项目会话都不额外加前缀或目录名。无法可靠拆分或确认来源的名称会整体保留；Claude Code 桌面端在首个标题确认前自动起的名字不算人工改名，插件会继续沿用自己的标题。
+中间段概括整个会话的**核心功能改动**（纯问答会话写核心议题），在前 **5 轮**对话内允许随需求收敛微调，一旦进入实施阶段（`开发中`/`测试`/`修复`/`已完成`）且已有具体改动描述，或达到第 5 轮即自动定型锁定，之后不再实时改动（只更新状态与当前进展）。状态和末段在阶段变化时更新，无须等整个回合结束。当前支持的自动状态为「聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置」。用户手动修改哪一段，插件就保留并锁定哪一段，其余段继续自动更新；手动状态词可以不在自动状态列表中。标题只有这三段，工作树和无项目会话都不额外加前缀或目录名。无法可靠拆分或确认来源的名称会整体保留；Claude Code 桌面端在首个标题确认前自动起的名字不算人工改名，插件会继续沿用自己的标题。
 
 ## 直接交给 Agent 安装
 
@@ -26,7 +26,7 @@ Building | Session titles | Add bilingual support
 
 ## 自己运行命令安装
 
-需要 macOS 或 Linux、Node.js 20+（Codex 和 Claude Code 另需 Python 3.11+），以及要使用的客户端命令或应用（`codex`、`claude`、`dsh`、Antigravity 或 `gemini`）。选择一条命令运行：
+需要 macOS 或 Linux、Node.js 20+（Codex 和 Claude Code 另需 Python 3.11+），以及要使用的客户端命令或应用（`codex`、`claude`、`dsh`、Antigravity、`gemini` 或 T3 Code）。选择一条命令运行：
 
 **自动安装本机已有的客户端**（两者都有就安装两端）：
 
@@ -132,6 +132,24 @@ npx --yes github:panda-z519/agent-session-titles --gemini --lang zh
 
 实测证据、安全边界与验证清单见 [Antigravity 与 Gemini CLI 方案文档](docs/gemini-antigravity-session-titles.md)。
 
+### T3 Code
+
+只需 Node.js 20+（零第三方依赖），**一次安装即覆盖 T3 Code 下的全部 Provider**（Antigravity、Codex、Claude Code、OpenCode 等）：
+
+```bash
+# 安装 T3 Code 环境级 MCP 插件（别名 --t3-code）
+npx --yes github:panda-z519/agent-session-titles --t3 --lang zh
+
+# 卸载（别名 --remove-t3-code）
+npx --yes github:panda-z519/agent-session-titles --remove-t3
+```
+
+- 安装器会将 `t3-session-titles` 复制到 `~/.t3/plugins/t3-session-titles/`，备份后在 `~/.t3/userdata/settings.json` 的 `mcpServers` 中注册 `agent-session-titles`（标准 Stdio MCP 服务，暴露 `set_session_title` 工具）；语言配置保存在 `~/.t3/session-titles/config.json`。
+- **自适应写入**：Antigravity 等 ACP 驱动在 MCP 子进程内直接通过官方 `acp-mcp-call` 单步调用 `t3_thread_update` 即时刷新侧边栏；Codex / Claude Code 等非 ACP 驱动自动走双步官方桥接（由插件确定性校验并记录 `pending_title` 防漏调误锁，再由 Agent 调用内置 `t3_thread_update` 落盘）。
+- 利用 T3 原生 `titleRenamed` 字段精准区分自动标题与用户历史改名，并依据 `lineage` 自动跳过子代理线程；严禁直写 `statev2.sqlite`。
+
+实测证据、架构细节与验证清单见 [T3 Code 方案文档](docs/t3-session-titles.md)。
+
 ### 全局规则文件
 
 标题规则由插件钩子在每个会话中自动注入，**不需要**在全局 `AGENTS.md`（Codex）或 `CLAUDE.md`（Claude Code）里手写。安装器默认不修改这两个文件，只扫描其中疑似手写的会话标题规则，并在输出里指出行号，提醒你核对，避免和插件规则重复或冲突。
@@ -155,8 +173,9 @@ npx --yes github:panda-z519/agent-session-titles --remove-rules
 | DeepSeek Harness | 复制 `dsh-session-titles` 到 `~/.dsh/plugins/`；在目标 profile 的 `cordis.patch.yml` 用户层写入受管块，禁用内置标题 provider，并用相对路径加载插件；若已作为 bundle 安装则只写禁用行；修改前备份。想让插件出现在插件页时，可改用组合包方式（`dsh plugin … add link:…` + `dsh.profile.bundles`），此时需先删受管块。 |
 | Antigravity | 复制 `antigravity-session-titles` 到 `~/.gemini/config/plugins/`；在 `~/.gemini/antigravity-session-titles/config.json` 保存语言并渲染插件内 `rules/AGENTS.md`；**不修改** `~/.gemini/config/config.json`，仅只读扫描冲突规则。 |
 | Gemini CLI | 复制 `gemini-session-titles` 到 `~/.gemini/extensions/`；在 `~/.gemini/gemini-session-titles/config.json` 保存语言并渲染扩展内 `GEMINI.md`；仅只读检查 `~/.gemini/settings.json` 中的 `ui.dynamicWindowTitle` 与 `tools.enableHooks`。 |
+| T3 Code | 复制 `t3-session-titles` 到 `~/.t3/plugins/`；在 `~/.t3/session-titles/config.json` 保存语言；备份后在 `~/.t3/userdata/settings.json` 的 `mcpServers` 中注册 `agent-session-titles` Stdio MCP 服务，不修改其他配置项。 |
 
-已安装旧版用户级 `session-title.sh` 的客户端需要明确传入 `--migrate`；安装器会备份后移除匹配的旧钩子注册，再安装插件。`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`DSH_HOME`、`GEMINI_CONFIG_DIR` 和 `GEMINI_CLI_HOME` 分别支持自定义配置目录。
+已安装旧版用户级 `session-title.sh` 的客户端需要明确传入 `--migrate`；安装器会备份后移除匹配的旧钩子注册，再安装插件。`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`DSH_HOME`、`GEMINI_CONFIG_DIR`、`GEMINI_CLI_HOME` 和 `T3CODE_HOME` 分别支持自定义配置目录。
 
 ## 验证标题
 
@@ -167,6 +186,7 @@ npx --yes github:panda-z519/agent-session-titles --remove-rules
 5. DeepSeek Harness 重启后新建本地会话，侧边栏应出现三段式标题；Agent 进入下一阶段时标题应即时更新。可检查会话日志中的 `session/title` 事件，`source.provider` 应为 `agent-session-titles`。手动改名后，下一次消息应保留手改段并恢复其余段；把标题改成自由格式后应整体保留，改回三段式后恢复更新。若按组合包方式安装，重启后 **插件 → 已安装插件** 里应出现「会话标题」卡片，行内开关、配置（`language`、`maxTitleBytes`）和卸载都在该页面完成。
 6. Antigravity 安装后无需重启，直接新开本地会话即可生效，并在 Customizations 页面可见 `antigravity-session-titles`。提出具体需求后，Agent 调用 `set-title.mjs` 经官方 `ConversationService` 刷新左侧会话栏标题；可检查 `~/.gemini/antigravity-session-titles/state/<会话ID>.json` 的段锁与保护状态。子代理会话会自动跳过。
 7. 开源 Gemini CLI 重启 `gemini` 后，新会话中 Agent 调用 `set_session_title` MCP 工具可即时刷新终端窗口标题；回合结束若未调用则自动写入三段式兜底；退出会话时会将最终标题写回会话记录的 `summary` 字段（供 `gemini --list-sessions` 与 `/resume` 展示）。
+8. T3 Code 安装后新开一个主线程即可生效，跨 Antigravity / Codex / Claude Code 等所有 Provider 均可调用 `set_session_title` 维护侧边栏标题；可检查 `~/.t3/session-titles/state/<线程ID>.json` 的段锁、`pending_title` 与保护状态，子代理线程会自动跳过。
 
 历史会话在收到新消息后才重新纳入 Codex 标题管理。若钩子提示“来源未确认”，会保留已有名称。无项目会话使用需求摘要，不把当前目录冒充项目名。
 
@@ -182,6 +202,7 @@ claude plugin uninstall claude-session-titles@agent-session-titles
 npx --yes github:panda-z519/agent-session-titles --remove-dsh
 npx --yes github:panda-z519/agent-session-titles --remove-antigravity
 npx --yes github:panda-z519/agent-session-titles --remove-gemini
+npx --yes github:panda-z519/agent-session-titles --remove-t3
 ```
 
 只使用一端时运行该端的卸载命令。准备脚本添加的可写目录或 `Edit` 规则可从用户配置中单独移除；旧版独立钩子和备份不会被自动删除。`--remove-dsh` 会删除受管块和插件副本，保留已有会话标题事件；不要只关闭插件行，否则内置标题 provider 仍处于禁用状态。

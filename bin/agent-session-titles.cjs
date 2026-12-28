@@ -14,6 +14,8 @@ const CLAUDE_PLUGIN_NAME = "claude-session-titles";
 const DSH_PLUGIN_NAME = "dsh-session-titles";
 const ANTIGRAVITY_PLUGIN_NAME = "antigravity-session-titles";
 const GEMINI_EXTENSION_NAME = "gemini-session-titles";
+const T3_PLUGIN_NAME = "t3-session-titles";
+const T3_MCP_SERVER_NAME = "agent-session-titles";
 const DSH_PATCH_START = "# >>> agent-session-titles (managed) >>>";
 const DSH_PATCH_END = "# <<< agent-session-titles (managed) <<<";
 // 0.6.0 之前的插件源名称与复制目录；升级时自动卸载，避免新旧钩子重复运行
@@ -27,9 +29,9 @@ const RULES_TEXT = {
     "<!-- 由 agent-session-titles 安装器维护；重新安装时整块替换，--remove-rules 时整块删除。 -->",
     "## 会话标题（agent-session-titles 插件）",
     "",
-    "- 会话名采用「状态｜初始需求｜当前进展」；状态从 聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置 中选一个；闲聊或问答、不需要动手干活时用「聊天」。",
-    "- 中间段概括用户最初要解决的问题，确定后保持不变；末段随阶段或进展变化更新。",
-    "- 标题文件路径和当前名称由插件钩子在会话上下文中提供。理解初始需求后，以及阶段或主题明显变化时，用写入文件的工具覆盖写入一行三段式标题；纯聊天会话第一轮也要写一次；标题仍准确时不要写。",
+    "- 会话名采用「状态｜核心改动｜当前进展」；状态从 聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置 中选一个；闲聊或问答、不需要动手干活时用「聊天」。",
+    "- 中间段概括整个会话的核心功能改动（纯问答写核心议题），在 5 轮内定型，进入开发中/测试/修复/已完成或满 5 轮后自动锁定不再改动；末段随阶段或进展变化更新。",
+    "- 标题文件路径和当前名称由插件钩子在会话上下文中提供。理解需求后，以及阶段或进展明显变化时，用写入文件的工具覆盖写入一行三段式标题；纯聊天会话第一轮也要写一次；标题仍准确时不要写。",
     "- 钩子没有提供标题文件路径，或提示当前名称来源未确认时，保留现有名称，不写标题文件。",
     "- 本节与钩子注入的提示不一致时，以钩子提示为准。",
   ],
@@ -37,17 +39,17 @@ const RULES_TEXT = {
     "<!-- Maintained by the agent-session-titles installer; replaced on reinstall and removed by --remove-rules. -->",
     "## Session titles (agent-session-titles plugin)",
     "",
-    "- Session names use \"Status | Initial request | Current progress\". Choose Status from Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused; use Chatting for casual conversation or Q&A that needs no hands-on work.",
-    "- The middle part captures the user's initial request and stays unchanged once set; the final part follows the current phase or progress.",
-    "- The plugin hooks provide the title file path and the current name in the session context. After understanding the initial request, and whenever the phase or topic changes significantly, use a file-writing tool to overwrite that file with one three-part line, including the first turn of a conversation-only session; do not rewrite an accurate title.",
+    "- Session names use \"Status | Core change | Current progress\". Choose Status from Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused; use Chatting for casual conversation or Q&A that needs no hands-on work.",
+    "- The middle part describes the core functional change of the whole session (or core topic for Q&A), finalizes within 5 turns, and auto-locks upon entering Building/Testing/Fixing/Completed or by turn 5; the final part follows the current phase or progress.",
+    "- The plugin hooks provide the title file path and the current name in the session context. After understanding the request, and whenever the phase or progress changes significantly, use a file-writing tool to overwrite that file with one three-part line, including the first turn of a conversation-only session; do not rewrite an accurate title.",
     "- If the hooks provide no title file path, or say the current name's source is unconfirmed, keep the existing name and do not write the title file.",
     "- If this section disagrees with the hook-provided instructions, follow the hooks.",
   ],
 };
 // 托管块之外疑似手写标题规则的特征，只用于提示，不据此修改文件
 const TITLE_RULE_PATTERNS = [
-  /状态｜初始需求｜当前进展/,
-  /status\s*\|\s*initial request\s*\|\s*current progress/i,
+  /状态｜(?:初始需求|核心改动|会话摘要)｜当前进展/,
+  /status\s*\|\s*(?:initial request|core change|session summary)\s*\|\s*current progress/i,
   /会话标题|会话命名|会话名/,
   /session[ -]?(?:title|naming|name)/i,
   /cc-session-titles|session-titles/,
@@ -114,7 +116,7 @@ function section(title) {
 }
 
 function printHelp() {
-  console.log(`Agent Session Titles：Codex、Claude Code、DeepSeek Harness、Antigravity 与 Gemini CLI 会话标题插件安装器
+  console.log(`Agent Session Titles：Codex、Claude Code、DeepSeek Harness、Antigravity、Gemini CLI 与 T3 Code 会话标题插件安装器
 
 用法：
   npx --yes github:panda-z519/agent-session-titles
@@ -124,6 +126,7 @@ function printHelp() {
   npx --yes github:panda-z519/agent-session-titles --dsh --lang zh
   npx --yes github:panda-z519/agent-session-titles --antigravity --lang zh
   npx --yes github:panda-z519/agent-session-titles --gemini --lang zh
+  npx --yes github:panda-z519/agent-session-titles --t3 --lang zh
   npx --yes github:panda-z519/agent-session-titles --all --lang en
 
 选项：
@@ -135,10 +138,12 @@ function printHelp() {
   --dsh-profile <name>  指定 DSH profile，可重复；默认 desktop + web（存在时）
   --antigravity / --agy 安装 Antigravity 原生插件（覆盖桌面端 / IDE / agy CLI）
   --gemini / --gemini-cli  安装开源 Gemini CLI 扩展
-  --all                 Codex + Claude Code + DeepSeek Harness（并自动安装已检测到的 Antigravity / Gemini CLI）
+  --t3 / --t3-code      安装 T3 Code 环境级 MCP 插件（覆盖所有 Provider）
+  --all                 Codex + Claude Code + DeepSeek Harness（并自动安装已检测到的 Antigravity / Gemini CLI / T3 Code）
   --remove-dsh          只删除 DSH 受管块和插件副本
   --remove-antigravity  只删除 Antigravity 插件副本（别名 --remove-agy）
   --remove-gemini       只删除 Gemini CLI 扩展副本（别名 --remove-gemini-cli）
+  --remove-t3           只删除 T3 Code 插件副本与受管 MCP 条目（别名 --remove-t3-code）
 
 默认不修改全局规则文件，只提示其中可能与插件规则重复或冲突的行；
 已存在的托管规则块会随重装自动更新。
@@ -151,6 +156,8 @@ function printHelp() {
   ANTIGRAVITY_TITLE_DATA_DIR  Antigravity 标题状态目录，默认使用 ~/.gemini/antigravity-session-titles
   GEMINI_CLI_HOME             开源 Gemini CLI 数据目录，默认使用 ~/.gemini
   GEMINI_TITLE_DATA_DIR       开源 Gemini CLI 标题状态目录，默认使用 <GEMINI_CLI_HOME>/gemini-session-titles
+  T3CODE_HOME                 T3 Code 数据目录，默认使用 ~/.t3
+  T3_TITLE_DATA_DIR           T3 Code 标题状态目录，默认使用 <T3CODE_HOME>/session-titles
 
 安装器会检测本机已有的客户端；只安装显式选择或检测到的客户端。
 若已配置旧版用户级标题钩子，需使用 --migrate 才会迁移到插件。`);
@@ -200,6 +207,9 @@ function parseOptions(args) {
   let gemini = false;
   let geminiExplicit = false;
   let removeGemini = false;
+  let t3 = false;
+  let t3Explicit = false;
+  let removeT3 = false;
   let all = false;
   const dshProfiles = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -210,14 +220,15 @@ function parseOptions(args) {
       }
       target = argument.slice(2);
     } else if (argument === "--all") {
-      if (target !== null || dshExplicit || antigravityExplicit || geminiExplicit) {
-        throw new Error("--all 不能与 --codex、--claude、--both、--dsh、--antigravity 或 --gemini 组合使用。");
+      if (target !== null || dshExplicit || antigravityExplicit || geminiExplicit || t3Explicit) {
+        throw new Error("--all 不能与 --codex、--claude、--both、--dsh、--antigravity、--gemini 或 --t3 组合使用。");
       }
       target = "both";
       dsh = true;
       dshExplicit = true;
       antigravity = true;
       gemini = true;
+      t3 = true;
       all = true;
     } else if (argument === "--dsh") {
       if (dshExplicit) {
@@ -263,6 +274,17 @@ function parseOptions(args) {
         throw new Error("--remove-gemini 不能重复指定。");
       }
       removeGemini = true;
+    } else if (argument === "--t3" || argument === "--t3-code") {
+      if (t3Explicit || all) {
+        throw new Error("--t3 / --t3-code 不能重复或与 --all 组合使用。");
+      }
+      t3 = true;
+      t3Explicit = true;
+    } else if (argument === "--remove-t3" || argument === "--remove-t3-code") {
+      if (removeT3) {
+        throw new Error("--remove-t3 不能重复指定。");
+      }
+      removeT3 = true;
     } else if (argument === "--lang") {
       if (language !== null || !["zh", "en"].includes(args[index + 1])) {
         throw new Error("--lang 只能指定一次，取值为 zh 或 en。");
@@ -284,28 +306,28 @@ function parseOptions(args) {
       throw new Error(`不支持的参数：${argument}。使用 --help 查看用法。`);
     }
   }
-  const hasGeminiOrAgyInstall = antigravity || gemini;
-  const hasGeminiOrAgyRemove = removeAntigravity || removeGemini;
+  const hasExtraClientInstall = antigravity || gemini || t3;
+  const hasExtraClientRemove = removeAntigravity || removeGemini || removeT3;
   if (
     removeRules &&
-    (language !== null || migrate || dsh || removeDsh || dshProfiles.length > 0 || hasGeminiOrAgyInstall || hasGeminiOrAgyRemove)
+    (language !== null || migrate || dsh || removeDsh || dshProfiles.length > 0 || hasExtraClientInstall || hasExtraClientRemove)
   ) {
     throw new Error("--remove-rules 只删除规则块，不能与 --lang、--migrate 或其它客户端参数同时使用。");
   }
   if (
     removeDsh &&
-    (language !== null || migrate || rules || removeRules || target !== null || dshExplicit || hasGeminiOrAgyInstall || hasGeminiOrAgyRemove)
+    (language !== null || migrate || rules || removeRules || target !== null || dshExplicit || hasExtraClientInstall || hasExtraClientRemove)
   ) {
     throw new Error("--remove-dsh 只删除 DSH 受管块，不能与其它安装参数同时使用（可用 --dsh-profile 指定 profile）。");
   }
   if (
-    hasGeminiOrAgyRemove &&
-    (language !== null || migrate || rules || removeRules || target !== null || dsh || dshProfiles.length > 0 || hasGeminiOrAgyInstall)
+    hasExtraClientRemove &&
+    (language !== null || migrate || rules || removeRules || target !== null || dsh || dshProfiles.length > 0 || hasExtraClientInstall)
   ) {
-    throw new Error("--remove-antigravity / --remove-gemini 只执行卸载，不能与其它安装参数同时使用。");
+    throw new Error("--remove-antigravity / --remove-gemini / --remove-t3 只执行卸载，不能与其它安装参数同时使用。");
   }
   if (target === null) {
-    target = dsh || hasGeminiOrAgyInstall ? "none" : "auto";
+    target = dsh || hasExtraClientInstall ? "none" : "auto";
   }
   return {
     target,
@@ -322,6 +344,9 @@ function parseOptions(args) {
     gemini,
     geminiExplicit,
     removeGemini,
+    t3,
+    t3Explicit,
+    removeT3,
     all,
   };
 }
@@ -1017,9 +1042,22 @@ function backupFile(file) {
   if (!fs.existsSync(file)) {
     return null;
   }
-  const backup = `${file}.bak-${dshTimestamp()}`;
-  fs.copyFileSync(file, backup);
-  return backup;
+  const now = new Date();
+  const ms = String(now.getMilliseconds()).padStart(3, "0");
+  const baseStamp = `${dshTimestamp()}${ms}`;
+  for (let suffix = 0; suffix < 1000; suffix += 1) {
+    const candidate = `${file}.bak-${baseStamp}${suffix === 0 ? "" : `-${suffix}`}`;
+    try {
+      fs.copyFileSync(file, candidate, fs.constants.COPYFILE_EXCL);
+      return candidate;
+    } catch (error) {
+      if (error && error.code === "EEXIST") {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error(`无法为 ${displayPath(file)} 创建唯一备份文件。`);
 }
 
 /** 生成 DSH 用户 patch 层的受管块。 */
@@ -1381,10 +1419,10 @@ function renderAntigravityAgentsRule(language, scriptCommandPath) {
     return [
       "# Session Titles (antigravity-session-titles)",
       "",
-      "Maintain a three-part title for the current root conversation: `Status | Session summary | Current progress`.",
+      "Maintain a three-part title for the current root conversation: `Status | Core change | Current progress`.",
       "",
       "- Choose `Status` from: `Chatting`, `Scoping`, `Planning`, `Building`, `Testing`, `Fixing`, `Awaiting confirmation`, `Completed`, `Paused` (use `Chatting` for casual Q&A without hands-on work).",
-      "- `Session summary` is a 2–8 word summary of what the whole conversation is about (not just copying the first sentence). Provide it on the first update and only update it when the main topic changes.",
+      "- `Core change` is a 2–8 word description of the core functional change of the whole conversation (or core topic for Q&A). Finalize it within 5 turns; it auto-locks upon entering `Building`/`Testing`/`Fixing`/`Completed` or by turn 5. Omit `--summary` on routine phase updates once finalized.",
       "- `Current progress` is a short phrase describing the current step. Do not include `|` or `｜` inside any segment.",
       "- After understanding the user's request (including a chat-only first turn), and whenever the phase or a major milestone changes (typically 2–5 updates per conversation; skip minor sub-steps), run this single command with `run_command` (always single-quote each value; never chain with `&&`, `;`, or `|` or it will trigger an approval prompt):",
       "",
@@ -1400,10 +1438,10 @@ function renderAntigravityAgentsRule(language, scriptCommandPath) {
   return [
     "# 会话标题（antigravity-session-titles 插件）",
     "",
-    "为当前根会话维护三段式标题：`状态｜会话摘要｜当前进展`。",
+    "为当前根会话维护三段式标题：`状态｜核心改动｜当前进展`。",
     "",
     "- `状态`从以下 9 个词中选择：`聊天`、`摸底`、`方案`、`开发中`、`测试`、`修复`、`待确认`、`已完成`、`搁置`（纯聊天或问答、不动手干活时用 `聊天`）。",
-    "- `会话摘要`用 4–12 字概括整个会话在做什么（不要照抄首条原句，不要写成完整句子，不要以“的/了/吗”结尾）；首次更新时提供，主题明显变化时可更新。",
+    "- `核心改动`用 4–12 字概括整个会话的核心功能改动（纯问答写核心议题，不要照抄原句或写单步操作）；在前 5 轮内定型，进入 `开发中`/`测试`/`修复`/`已完成` 或满 5 轮后自动锁定不再改动，常规推进阶段不传 `--summary`。",
     "- `当前进展`用简短词组说明当前正在做的事；任何一段都不能包含分隔符 `｜` 或 `|`。",
     "- 理解需求后的首轮（含纯聊天/问答），以及**状态切换或里程碑级进展明显变化**时，尽早用 `run_command` 执行下面这条独立命令（常规会话通常 2–5 次，不要每个小步骤都重复调用；参数一律用单引号包住，**绝不要用 `&&`、`;` 或 `|` 与其他命令拼接**，否则会触发权限审批弹窗）：",
     "",
@@ -1422,10 +1460,10 @@ function renderGeminiExtensionRule(language) {
     return [
       "# Session Titles (gemini-session-titles)",
       "",
-      "Maintain a three-part title for this Gemini CLI session: `Status | Session summary | Current progress`.",
+      "Maintain a three-part title for this Gemini CLI session: `Status | Core change | Current progress`.",
       "",
       "- Choose `Status` from: `Chatting`, `Scoping`, `Planning`, `Building`, `Testing`, `Fixing`, `Awaiting confirmation`, `Completed`, `Paused` (use `Chatting` for Q&A without hands-on work).",
-      "- `Session summary` is a 2–8 word summary of the whole conversation (not copying the first sentence). Provide it on the first call and update it when the main topic shifts.",
+      "- `Core change` is a 2–8 word description of the core functional change of the whole conversation (or core topic for Q&A). Finalize it within 5 turns; it auto-locks upon entering `Building`/`Testing`/`Fixing`/`Completed` or by turn 5. Omit `summary` on routine phase updates once finalized.",
       "- `Current progress` is a concise phrase for the current step. Never include `|` or `｜` in any segment.",
       "- Call the `set_session_title` tool as soon as you understand the request (including a chat-only first turn) and whenever the phase or topic changes significantly. Do not call it while the title is still accurate.",
       "- Do not mention routine title updates to the user. Respect any locked segments reported by the tool.",
@@ -1435,10 +1473,10 @@ function renderGeminiExtensionRule(language) {
   return [
     "# 会话标题（gemini-session-titles 扩展）",
     "",
-    "为当前 Gemini CLI 会话维护三段式标题：`状态｜会话摘要｜当前进展`。",
+    "为当前 Gemini CLI 会话维护三段式标题：`状态｜核心改动｜当前进展`。",
     "",
     "- `状态`从以下 9 个词中选择：`聊天`、`摸底`、`方案`、`开发中`、`测试`、`修复`、`待确认`、`已完成`、`搁置`（纯聊天或问答、不动手干活时用 `聊天`）。",
-    "- `会话摘要`用 4–12 字概括整个会话在做什么（不要照抄首条原句，不要写成完整句子，不要以“的/了/吗”结尾）；首次调用时提供，主题明显变化时可更新。",
+    "- `核心改动`用 4–12 字概括整个会话的核心功能改动（纯问答写核心议题，不要照抄原句或写单步操作）；在前 5 轮内定型，进入 `开发中`/`测试`/`修复`/`已完成` 或满 5 轮后自动锁定不再改动，常规推进阶段不传 `summary`。",
     "- `当前进展`用简短词组说明当前正在做的事；任何一段都不能包含分隔符 `｜` 或 `|`。",
     "- 理解需求后（含纯聊天的首轮），以及阶段或主题明显变化时，尽早调用 `set_session_title` 工具；标题仍准确时不要重复调用。",
     "- 更新标题时不要在回复中向用户提起；如果工具提示某段已锁定或整名保护，遵守返回结果，不要反复覆盖。",
@@ -1621,6 +1659,201 @@ function removeGeminiCli(geminiCliHome) {
   return "已保留历史会话记录；重启 gemini CLI 后不再加载本扩展";
 }
 
+function copyT3Plugin(sourceRoot, t3Home) {
+  const source = path.join(sourceRoot, "plugins", T3_PLUGIN_NAME);
+  const target = path.join(t3Home, "plugins", T3_PLUGIN_NAME);
+  requireSource(source, "directory", "T3 Code 插件目录");
+  requireSource(path.join(source, "scripts", "mcp-server.mjs"), "file", "T3 Code MCP 入口脚本");
+  fs.rmSync(target, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.cpSync(source, target, { recursive: true });
+  return target;
+}
+
+function updateT3McpSettings(settingsFile, serverEntry) {
+  let settings = {};
+  if (fs.existsSync(settingsFile)) {
+    let raw;
+    try {
+      raw = fs.readFileSync(settingsFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("顶层不是 JSON 对象");
+      }
+      settings = parsed;
+    } catch (error) {
+      throw new Error(
+        `无法解析 ${displayPath(settingsFile)}（${error instanceof Error ? error.message : String(error)}），未作修改。`,
+      );
+    }
+  }
+  if (
+    settings.mcpServers !== undefined &&
+    (settings.mcpServers === null || typeof settings.mcpServers !== "object" || Array.isArray(settings.mcpServers))
+  ) {
+    throw new Error(`${displayPath(settingsFile)} 中的 mcpServers 不是对象，已中止以避免破坏现有配置。`);
+  }
+  const existingServers = settings.mcpServers ? { ...settings.mcpServers } : {};
+  const previousJson = JSON.stringify(existingServers[T3_MCP_SERVER_NAME] ?? null);
+  const nextJson = JSON.stringify(serverEntry ?? null);
+  if (previousJson === nextJson) {
+    return { changed: false, backup: null };
+  }
+  const backup = backupFile(settingsFile);
+  if (serverEntry === null) {
+    delete existingServers[T3_MCP_SERVER_NAME];
+  } else {
+    existingServers[T3_MCP_SERVER_NAME] = serverEntry;
+  }
+  const nextSettings = { ...settings, mcpServers: existingServers };
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+  writeFileAtomic(settingsFile, `${JSON.stringify(nextSettings, null, 2)}\n`, 0o600);
+  return { changed: true, backup };
+}
+
+function resolveStableNodeCommand({
+  execPath = process.execPath,
+  platform = process.platform,
+  env = process.env,
+  existsSyncImpl = fs.existsSync,
+  realpathSyncImpl = fs.realpathSync,
+} = {}) {
+  const candidates = [];
+  if (platform === "darwin") {
+    candidates.push("/opt/homebrew/bin/node", "/usr/local/bin/node");
+  }
+  const envPath = typeof env?.PATH === "string" ? env.PATH : "";
+  const nodeBinary = platform === "win32" ? "node.exe" : "node";
+  for (const dir of envPath.split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(dir, nodeBinary);
+    if (!candidates.includes(candidate)) {
+      candidates.push(candidate);
+    }
+  }
+
+  let resolvedExec = execPath;
+  try {
+    resolvedExec = realpathSyncImpl(execPath);
+  } catch {
+    // 忽略无法解析的虚拟路径
+  }
+
+  // 优先选用指向同一可执行文件、且不落入 Homebrew Cellar 具体补丁目录的稳定软链
+  for (const candidate of candidates) {
+    if (!existsSyncImpl(candidate) || /[/\\]Cellar[/\\]/u.test(candidate)) {
+      continue;
+    }
+    try {
+      if (realpathSyncImpl(candidate) === resolvedExec) {
+        return candidate;
+      }
+    } catch {
+      // 忽略失效软链
+    }
+  }
+
+  // Homebrew keg-only 配方（如 node@24）回退到稳定 opt 软链，避免 brew upgrade 后补丁目录消失
+  const cellarMatch =
+    platform === "darwin"
+      ? resolvedExec.match(/^(\/opt\/homebrew|\/usr\/local)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/u)
+      : null;
+  if (cellarMatch) {
+    const [, brewPrefix, formula] = cellarMatch;
+    const formulaOptBin = path.join(brewPrefix, "opt", formula, "bin", "node");
+    if (existsSyncImpl(formulaOptBin)) {
+      return formulaOptBin;
+    }
+  }
+
+  return execPath;
+}
+
+function buildT3McpServerEntry(
+  t3Home,
+  pluginTarget,
+  dataDir,
+  nodeCommand = resolveStableNodeCommand(),
+) {
+  const entryScript = path.join(pluginTarget, "scripts", "mcp-server.mjs");
+  const defaultT3Home = path.join(os.homedir(), ".t3");
+  const defaultDataDir = path.join(t3Home, "session-titles");
+  const envList = [];
+  if (path.resolve(t3Home) !== path.resolve(defaultT3Home)) {
+    envList.push({
+      name: "T3CODE_HOME",
+      value: path.resolve(t3Home),
+      sensitive: false,
+    });
+  }
+  if (path.resolve(dataDir) !== path.resolve(defaultDataDir)) {
+    envList.push({
+      name: "T3_TITLE_DATA_DIR",
+      value: path.resolve(dataDir),
+      sensitive: false,
+    });
+  }
+  return {
+    enabled: true,
+    transport: {
+      type: "stdio",
+      command: nodeCommand,
+      args: [entryScript],
+      env: envList,
+    },
+  };
+}
+
+function installT3(sourceRoot, t3Home, dataDir, options) {
+  section("T3 Code");
+  let pluginTarget;
+  step("同步插件文件", () => {
+    pluginTarget = copyT3Plugin(sourceRoot, t3Home);
+    return { hint: displayPath(pluginTarget) };
+  });
+  let language = "zh";
+  step("写入语言配置", () => {
+    const configFile = path.join(dataDir, "config.json");
+    language = writePluginLanguageConfig(configFile, options.language);
+    note(`标题语言：${language === "en" ? "English" : "中文"}`);
+    return { hint: displayPath(configFile) };
+  });
+  step("注册环境级 MCP 服务", () => {
+    const settingsFile = path.join(t3Home, "userdata", "settings.json");
+    const entry = buildT3McpServerEntry(t3Home, pluginTarget, dataDir);
+    const result = updateT3McpSettings(settingsFile, entry);
+    if (result.backup) {
+      note(`已备份原配置：${displayPath(result.backup)}`);
+    }
+    return { hint: result.changed ? `${displayPath(settingsFile)}（已写入 ${T3_MCP_SERVER_NAME}）` : "已是最新" };
+  });
+  return "在 T3 Code 中新开一个主线程即可生效（跨 Antigravity / Codex / Claude Code 等所有 Provider 自动可用）";
+}
+
+function removeT3(t3Home) {
+  section("T3 Code");
+  const settingsFile = path.join(t3Home, "userdata", "settings.json");
+  step("移除受管 MCP 条目", () => {
+    if (!fs.existsSync(settingsFile)) {
+      return { hint: "配置文件不存在" };
+    }
+    const result = updateT3McpSettings(settingsFile, null);
+    if (result.backup) {
+      note(`已备份原配置：${displayPath(result.backup)}`);
+    }
+    return { hint: result.changed ? displayPath(settingsFile) : "未注册" };
+  });
+  const pluginTarget = path.join(t3Home, "plugins", T3_PLUGIN_NAME);
+  step("删除插件副本", () => {
+    if (!fs.existsSync(pluginTarget)) {
+      return { hint: "不存在" };
+    }
+    fs.rmSync(pluginTarget, { recursive: true, force: true });
+    return { hint: displayPath(pluginTarget) };
+  });
+  console.log(`\n  ${green(bold("T3 Code 插件已卸载"))}`);
+  return "已保留已有线程标题与状态记录；新开线程将不再加载 set_session_title 工具";
+}
+
 function readVersion(sourceRoot) {
   try {
     return JSON.parse(fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8")).version;
@@ -1675,6 +1908,19 @@ function install(options) {
     fs.existsSync(path.join(geminiCliHome, "settings.json")) ||
     fs.existsSync(path.join(geminiCliHome, "extensions")) ||
     Boolean(process.env.GEMINI_CLI_HOME && fs.existsSync(geminiCliHome));
+  const t3Home = resolveConfigDirectory(
+    process.env.T3CODE_HOME,
+    path.join(os.homedir(), ".t3"),
+  );
+  const t3DataDir = resolveConfigDirectory(
+    process.env.T3_TITLE_DATA_DIR,
+    path.join(t3Home, "session-titles"),
+  );
+  const hasT3 =
+    commandExists("t3") ||
+    fs.existsSync(path.join(t3Home, "userdata", "settings.json")) ||
+    fs.existsSync(path.join(t3Home, "bin", "t3")) ||
+    Boolean(process.env.T3CODE_HOME && fs.existsSync(t3Home));
 
   const installCodexClient =
     target === "auto" ? hasCodex : target === "codex" || target === "both";
@@ -1687,6 +1933,9 @@ function install(options) {
   const installGeminiCliClient = options.geminiExplicit
     ? true
     : Boolean(options.gemini && hasGeminiCli);
+  const installT3Client = options.t3Explicit
+    ? true
+    : Boolean(options.t3 && hasT3);
 
   const missingClients = [];
   if (installCodexClient && !hasCodex) {
@@ -1704,6 +1953,9 @@ function install(options) {
   if (options.geminiExplicit && !hasGeminiCli) {
     missingClients.push("gemini（未在 PATH 中找到 gemini 命令，也未找到 ~/.gemini 配置目录）");
   }
+  if (options.t3Explicit && !hasT3) {
+    missingClients.push("t3（未找到 ~/.t3/userdata/settings.json 或 ~/.t3/bin/t3）");
+  }
   if (missingClients.length > 0) {
     throw new Error(
       `所选安装目标未就绪：${missingClients.join("、")}。未作任何修改。`,
@@ -1715,9 +1967,10 @@ function install(options) {
     !hasClaude &&
     !installDshClient &&
     !installAntigravityClient &&
-    !installGeminiCliClient
+    !installGeminiCliClient &&
+    !installT3Client
   ) {
-    throw new Error("PATH 中未检测到 codex 或 claude；如需安装 Antigravity / Gemini CLI / DSH，请显式指定 --antigravity、--gemini 或 --dsh。");
+    throw new Error("PATH 中未检测到 codex 或 claude；如需安装 Antigravity / Gemini CLI / DSH / T3 Code，请显式指定 --antigravity、--gemini、--dsh 或 --t3。");
   }
 
   const sourceRoot = path.resolve(__dirname, "..");
@@ -1799,6 +2052,17 @@ function install(options) {
     printStepLine(dim("–"), dim("跳过：未检测到 gemini 命令或 ~/.gemini 扩展配置"));
   }
 
+  if (installT3Client) {
+    try {
+      nextSteps.push(installT3(sourceRoot, t3Home, t3DataDir, options));
+    } catch (error) {
+      failures.push(`T3 Code：${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else if (options.all) {
+    section("T3 Code");
+    printStepLine(dim("–"), dim("跳过：未检测到 T3 Code 配置目录或 t3 命令"));
+  }
+
   if (failures.length > 0) {
     throw new Error(`安装未全部完成：\n- ${failures.join("\n- ")}`);
   }
@@ -1824,7 +2088,7 @@ function main() {
     removeDsh(options);
     return;
   }
-  if (options.removeAntigravity || options.removeGemini) {
+  if (options.removeAntigravity || options.removeGemini || options.removeT3) {
     const nextSteps = [];
     if (options.removeAntigravity) {
       const geminiConfigDir = resolveConfigDirectory(
@@ -1839,6 +2103,13 @@ function main() {
         path.join(os.homedir(), ".gemini"),
       );
       nextSteps.push(removeGeminiCli(geminiCliHome));
+    }
+    if (options.removeT3) {
+      const t3Home = resolveConfigDirectory(
+        process.env.T3CODE_HOME,
+        path.join(os.homedir(), ".t3"),
+      );
+      nextSteps.push(removeT3(t3Home));
     }
     console.log(`  ${dim("下一步：")}`);
     nextSteps.forEach((text, index) => console.log(`  ${dim(`${index + 1}.`)} ${text}`));
@@ -1886,4 +2157,10 @@ module.exports = {
   removeGeminiCli,
   renderGeminiExtensionRule,
   inspectGeminiCliSettings,
+  copyT3Plugin,
+  resolveStableNodeCommand,
+  buildT3McpServerEntry,
+  updateT3McpSettings,
+  installT3,
+  removeT3,
 };

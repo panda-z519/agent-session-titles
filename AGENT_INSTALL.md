@@ -14,6 +14,10 @@
 
 > 请安装 https://github.com/panda-z519/agent-session-titles 的 **Antigravity**（和/或开源 **Gemini CLI**）会话标题插件，标题语言是 **中文**。先检查 Node.js 20+ 是否可用，再按需要运行 `npx --yes github:panda-z519/agent-session-titles --antigravity --lang zh`（只装 Antigravity）或 `npx --yes github:panda-z519/agent-session-titles --gemini --lang zh`（只装开源 Gemini CLI），也可以同时传入 `--agy --gemini`。不要修改 `~/.gemini/config/config.json` 或擅自改写 `~/.gemini/settings.json`；若安装器提示全局规则文件有疑似冲突的标题规则行，或提示在 `~/.gemini/settings.json` 中关闭 `ui.dynamicWindowTitle`，把详情报告给我由我决定。完成后提醒我：Antigravity 新开一个会话即可生效（可在 Customizations 页面查看），开源 Gemini CLI 需重启 `gemini` 后验证。卸载分别使用 `--remove-antigravity` 和 `--remove-gemini`。
 
+## T3 Code 指令
+
+> 请安装 https://github.com/panda-z519/agent-session-titles 的 **T3 Code** 会话标题插件，标题语言是 **中文**。先检查 Node.js 20+ 和 `~/.t3` 目录是否存在，再运行 `npx --yes github:panda-z519/agent-session-titles --t3 --lang zh`（如果你在 T3 Code 会话内且拥有 `t3_mcp_server_update` 工具，也可以先复制插件文件并由该官方工具注册 `agent-session-titles` Stdio MCP 服务）。完成后提醒我在 T3 Code 中新开一个主线程验证 `set_session_title` 工具，跨 Antigravity / Codex / Claude Code 等 Provider 均自动生效。卸载使用 `--remove-t3`。
+
 ## English instructions
 
 > Install the session title plugin from https://github.com/panda-z519/agent-session-titles for **Codex and Claude Code**, with **English** titles. Check that `codex`, `claude`, Node.js 20+, and Python 3.11+ are available. Run `npx --yes github:panda-z519/agent-session-titles --both --lang en --migrate`. For Codex only, replace `--both` with `--codex`; for Claude Code only, use `--claude`. The `--migrate` option backs up settings and removes only legacy session title hook registrations. The plugin hooks inject the title rules automatically, so do not add handwritten rules to global `AGENTS.md` or `CLAUDE.md`. If the installer reports possibly conflicting title-rule lines in those files, report the line numbers and content to me and let me decide whether to remove them; do not edit them yourself. Check the command output, saved language selection, and migration result. If installation fails, report the exact reason and what completed. Tell me to restart the clients and let me review and trust Codex hooks if the app asks. Do not claim that an isolated test proves the desktop title has changed.
@@ -26,6 +30,10 @@
 
 > Install the **Antigravity** and/or open-source **Gemini CLI** session title plugin from https://github.com/panda-z519/agent-session-titles with **English** titles. Check that Node.js 20+ is available, then run `npx --yes github:panda-z519/agent-session-titles --antigravity --lang en` (Antigravity only), `npx --yes github:panda-z519/agent-session-titles --gemini --lang en` (Gemini CLI only), or both with `--agy --gemini`. Do not edit `~/.gemini/config/config.json` or `~/.gemini/settings.json`; if the installer reports possibly conflicting global rule lines or recommends setting `ui.dynamicWindowTitle` to `false`, report those findings to me. Tell me that Antigravity picks up the plugin in a new conversation right away (visible on the Customizations page) and Gemini CLI needs a restart. Uninstall with `--remove-antigravity` or `--remove-gemini`.
 
+## T3 Code instructions
+
+> Install the **T3 Code** session title plugin from https://github.com/panda-z519/agent-session-titles with **English** titles. Check that Node.js 20+ and `~/.t3` exist, then run `npx --yes github:panda-z519/agent-session-titles --t3 --lang en` (or register the copied `mcp-server.mjs` via `t3_mcp_server_update` when running inside a T3 Code thread). Tell me to open a new root thread in T3 Code to verify `set_session_title` across all providers. Uninstall with `--remove-t3`.
+
 ## 语言与目标 / Language and target
 
 | 参数 | 作用 |
@@ -37,10 +45,12 @@
 | `--dsh-profile <name>` | 指定 DSH profile，可重复 / target a DSH profile (repeatable) |
 | `--antigravity` / `--agy` | 安装 Antigravity 原生插件 / install Antigravity native plugin |
 | `--gemini` / `--gemini-cli` | 安装开源 Gemini CLI 扩展 / install Gemini CLI extension |
-| `--all` | 多端一起安装（自动纳入已检测到的 Antigravity / Gemini CLI） / install all clients |
+| `--t3` / `--t3-code` | 安装 T3 Code 环境级 MCP 插件 / install T3 Code environment MCP plugin |
+| `--all` | 多端一起安装（自动纳入已检测到的 Antigravity / Gemini CLI / T3 Code） / install all clients |
 | `--remove-dsh` | 只删除 DSH 受管块和插件副本 / remove only the DSH managed block and plugin copy |
 | `--remove-antigravity` | 只删除 Antigravity 插件副本 / remove Antigravity plugin copy |
 | `--remove-gemini` | 只删除 Gemini CLI 扩展副本 / remove Gemini CLI extension copy |
+| `--remove-t3` | 只删除 T3 Code 插件副本与受管 MCP 条目 / remove T3 Code plugin copy and managed MCP entry |
 | `--lang zh` | 中文标题 / Chinese titles |
 | `--lang en` | 英文标题 / English titles |
 | `--migrate` | 备份并迁移旧标题钩子 / back up and migrate legacy title hooks |

@@ -25,6 +25,7 @@ from title_rules import (  # noqa: E402
     PHASE_RETRYABLE_ERROR,
     PHASE_SOURCE_UNCONFIRMED,
     PROJECTLESS_TITLES,
+    SUMMARY_LOCK_MAX_TURNS,
     SUPPORTED_LANGUAGES,
     TITLE_SEGMENTS,
     automatic_status_is_valid,
@@ -34,6 +35,7 @@ from title_rules import (  # noqa: E402
     merge_protected_title,
     parse_three_part_title,
     protected_segments,
+    should_auto_lock_middle,
 )
 from transport import (  # noqa: E402
     RESULT_IO_ERROR,
@@ -112,6 +114,8 @@ def load_state(state_file: Path) -> tuple[str, dict[str, Any] | None]:
         state["initial_takeover_pending"] = False
     if "auto_name_guard" not in state:
         state["auto_name_guard"] = False
+    if not isinstance(state.get("user_turn_count"), int) or state["user_turn_count"] < 0:
+        state["user_turn_count"] = 0
     return "ok", state
 
 
@@ -431,13 +435,16 @@ def finish_pending_update(
     state["last_applied_name"] = pending["desired_name"]
     state["candidate_name"] = pending["desired_name"]
     state["initial_takeover_pending"] = False
-    if parse_three_part_title(pending["desired_name"]) is not None:
+    parsed = parse_three_part_title(pending["desired_name"])
+    if parsed is not None:
         state["segment_protection_active"] = True
-        locked = protected_segments(state)
-        locked.add("initial_request")
-        state["locked_segments"] = [
-            segment for segment in TITLE_SEGMENTS if segment in locked
-        ]
+        turn_count = int(state.get("user_turn_count") or 0)
+        if should_auto_lock_middle(parsed[2][0], parsed[2][1], turn_count, parsed[0]):
+            locked = protected_segments(state)
+            locked.add("initial_request")
+            state["locked_segments"] = [
+                segment for segment in TITLE_SEGMENTS if segment in locked
+            ]
     state["pending_update"] = None
     state["last_result"] = RESULT_UPDATED
     state["last_error"] = None
@@ -602,6 +609,17 @@ def apply_requested_title(
         state["last_error"] = "invalid_title"
         write_state(state_file, state)
         return "invalid_title"
+    if (
+        int(state.get("user_turn_count") or 0) > SUMMARY_LOCK_MAX_TURNS
+        and state.get("segment_protection_active")
+        and parse_three_part_title(current) is not None
+    ):
+        locked = protected_segments(state)
+        if "initial_request" not in locked:
+            locked.add("initial_request")
+            state["locked_segments"] = [
+                segment for segment in TITLE_SEGMENTS if segment in locked
+            ]
     desired = merge_protected_title(state, current, requested)
     if not desired:
         return mark_source_unconfirmed(state, state_file, current)
@@ -797,6 +815,8 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
             emit(event, result=result, language=language)
             return 0
         became_managed = observe_initial_name(state, current, event)
+        if event == "UserPromptSubmit":
+            state["user_turn_count"] = int(state.get("user_turn_count") or 0) + 1
         if not write_state(state_file, state):
             emit(event, result=RESULT_IO_ERROR, language=language)
             return 0
@@ -833,9 +853,25 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
         and state.get("phase") == PHASE_MANAGED
         and title_file.exists()
     ):
+        # 先按上一轮的 user_turn_count 补偿同步上一轮遗留的标题文件，避免吞掉第 5 轮定型或提前误锁第 4 轮
         prompt_apply_result = apply_requested_title(
             state, database, state_file, title_file, fallback_title, language
         )
+
+    if event == "UserPromptSubmit":
+        state["user_turn_count"] = int(state.get("user_turn_count") or 0) + 1
+        if (
+            state["user_turn_count"] > SUMMARY_LOCK_MAX_TURNS
+            and state.get("segment_protection_active")
+            and parse_three_part_title(state.get("last_applied_name")) is not None
+        ):
+            locked = protected_segments(state)
+            if "initial_request" not in locked:
+                locked.add("initial_request")
+                state["locked_segments"] = [
+                    segment for segment in TITLE_SEGMENTS if segment in locked
+                ]
+        write_state(state_file, state)
 
     current_result, current = read_thread_name(database, session_id)
     if current_result == "ok" and current != state.get("last_applied_name"):

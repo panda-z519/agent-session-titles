@@ -278,7 +278,7 @@ class SessionTitleTests(unittest.TestCase):
             "开发中｜会话标题插件｜去掉工作树前缀",
         )
         context = self.hook_output(result)["additionalContext"]
-        self.assertIn("「状态｜初始需求｜当前进展」", context)
+        self.assertIn("「状态｜核心改动｜当前进展」", context)
         self.assertNotIn("工作树", context)
 
     def establish_baseline(self, session_id: str, title: str) -> None:
@@ -586,6 +586,99 @@ class SessionTitleTests(unittest.TestCase):
         self.assertIn("Edit(~/.cc-session-titles/**)", allow)
         self.assertIn("Write(~/.cc-session-titles/**)", allow)
         self.assertIn("mcp__ccd_session_mgmt__set_session_title", allow)
+
+    def test_middle_refines_within_five_turns_and_locks_on_implementation_or_turn_five(self) -> None:
+        # 1. 摸底阶段允许收敛中间段，进入「开发中」落盘后自动锁定，后续试图改写中间段被忽略
+        sid_impl = "claude-impl-lock"
+        self.write_title(sid_impl, "摸底｜初版宽泛调研｜阅读代码")
+        out1 = self.hook_output(self.run_hook("UserPromptSubmit", sid_impl))
+        self.assertEqual(out1["sessionTitle"], "摸底｜初版宽泛调研｜阅读代码")
+
+        self.write_title(sid_impl, "方案｜接入 5 轮定型机制｜起草方案")
+        out2 = self.hook_output(
+            self.run_hook("UserPromptSubmit", sid_impl, session_title="摸底｜初版宽泛调研｜阅读代码")
+        )
+        self.assertEqual(out2["sessionTitle"], "方案｜接入 5 轮定型机制｜起草方案")
+        self.assertEqual(self.state(sid_impl)["locked_parts"][1], False)
+
+        self.write_title(sid_impl, "开发中｜核心改动 5 轮定型｜改写状态机")
+        out3 = self.hook_output(
+            self.run_hook("UserPromptSubmit", sid_impl, session_title="方案｜接入 5 轮定型机制｜起草方案")
+        )
+        self.assertEqual(out3["sessionTitle"], "开发中｜核心改动 5 轮定型｜改写状态机")
+
+        self.write_title(sid_impl, "测试｜试图漂移成测试词｜跑回归")
+        out4 = self.hook_output(
+            self.run_hook("UserPromptSubmit", sid_impl, session_title="开发中｜核心改动 5 轮定型｜改写状态机")
+        )
+        self.assertEqual(self.state(sid_impl)["locked_parts"][1], True)
+        self.assertEqual(out4["sessionTitle"], "测试｜核心改动 5 轮定型｜跑回归")
+
+        # 2. 纯讨论满 5 轮后强制锁定：第 4 轮遗留 .txt 在第 5 轮结算时不提前锁死，第 5 轮 .txt 在第 6 轮定型锁定，第 6 轮再改被忽略
+        sid_turn = "claude-turn-lock"
+        # 第 1 轮用户发首条消息（尚无 .txt），Hook 生成首轮兜底标题
+        first_turn = self.hook_output(
+            self.run_hook("UserPromptSubmit", sid_turn, prompt="讨论一下会话标题方案")
+        )
+        last_title = first_turn["sessionTitle"]
+        # 第 1~4 轮模型回复后分别写 .txt，并在第 2~5 次 UserPromptSubmit 生效；第 5 次结算第 4 轮时不得提前锁死
+        for model_turn in range(1, 5):
+            title = f"方案｜讨论第{model_turn}版主题｜整理要点{model_turn}"
+            self.write_title(sid_turn, title)
+            out = self.hook_output(
+                self.run_hook("UserPromptSubmit", sid_turn, session_title=last_title)
+            )
+            self.assertEqual(out["sessionTitle"], title)
+            self.assertEqual(self.state(sid_turn)["pending_request"]["finalize_middle"], False)
+            last_title = title
+
+        # 第 5 轮模型回复写出定型版 .txt，在第 6 次 UserPromptSubmit 生效并标记定型锁定
+        self.write_title(sid_turn, "方案｜讨论第5版定型主题｜敲定方案")
+        out_turn5 = self.hook_output(
+            self.run_hook("UserPromptSubmit", sid_turn, session_title=last_title)
+        )
+        self.assertEqual(out_turn5["sessionTitle"], "方案｜讨论第5版定型主题｜敲定方案")
+        self.assertEqual(self.state(sid_turn)["pending_request"]["finalize_middle"], True)
+        last_title = out_turn5["sessionTitle"]
+
+        # 第 6 轮模型试图改写中间段，在第 7 次 UserPromptSubmit 被锁定忽略
+        self.write_title(sid_turn, "待确认｜第6轮试图改写｜等拍板")
+        out_turn6 = self.hook_output(
+            self.run_hook("UserPromptSubmit", sid_turn, session_title=last_title)
+        )
+        self.assertEqual(self.state(sid_turn)["locked_parts"][1], True)
+        self.assertEqual(out_turn6["sessionTitle"], "待确认｜讨论第5版定型主题｜等拍板")
+
+        # 3. 自身默认占位词「处理首条请求」进入实施态不应提前锁死；第 1~5 轮无 .txt 时第 6 轮桌面端即时写入不可绕过锁定
+        sid_guard = "claude-guard-lock"
+        # 首轮带敏感词，触发默认占位词「处理首条请求」
+        first_out = self.hook_output(
+            self.run_hook("UserPromptSubmit", sid_guard, prompt="请帮我查 api_key=sk-1234567890")
+        )
+        self.assertEqual(first_out["sessionTitle"], "摸底｜处理首条请求｜分析首条请求")
+        # 第 2 轮进入「开发中」但仍为「处理首条请求」→ 不锁死
+        self.write_title(sid_guard, "开发中｜处理首条请求｜排查中")
+        self.run_hook("UserPromptSubmit", sid_guard, session_title="摸底｜处理首条请求｜分析首条请求")
+        self.assertEqual(self.state(sid_guard)["locked_parts"][1], False)
+        # 确认生效后仍未锁，第 3 轮改写为真实核心改动并进入开发中才锁
+        self.write_title(sid_guard, "开发中｜修复密钥脱敏｜修改代码")
+        out_real = self.hook_output(
+            self.run_hook("UserPromptSubmit", sid_guard, session_title="开发中｜处理首条请求｜排查中")
+        )
+        self.assertEqual(out_real["sessionTitle"], "开发中｜修复密钥脱敏｜修改代码")
+        # 确认生效后锁定
+        self.run_hook("UserPromptSubmit", sid_guard, session_title="开发中｜修复密钥脱敏｜修改代码")
+        self.assertEqual(self.state(sid_guard)["locked_parts"][1], True)
+
+        # 4. 前 5 轮均无 .txt，第 6 轮 UserPromptSubmit 应锁死中间段，防止后续绕过
+        sid_no_txt = "claude-no-txt-5"
+        init_out = self.hook_output(self.run_hook("UserPromptSubmit", sid_no_txt, prompt="先聊聊架构设计"))
+        init_title = init_out["sessionTitle"]
+        for _ in range(2, 6):
+            self.run_hook("UserPromptSubmit", sid_no_txt, session_title=init_title)
+        # 第 6 轮到来且无 .txt → 立即锁死中间段
+        self.run_hook("UserPromptSubmit", sid_no_txt, session_title=init_title)
+        self.assertEqual(self.state(sid_no_txt)["locked_parts"][1], True)
 
 
 if __name__ == "__main__":

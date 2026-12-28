@@ -15,6 +15,8 @@ import {
   fallbackTitle,
   mergeTitle,
   parseTitle,
+  shouldAutoLockSummary,
+  shouldLockSummaryBeforeMerge,
 } from "./title.mjs";
 import { readTranscriptInfo, writeTranscriptSummary } from "./transcript.mjs";
 export { cleanupStaleStates } from "./cleanup.mjs";
@@ -136,6 +138,8 @@ export function createEmptyState(sessionId, { language = "zh", cwd = "", transcr
     transcript_path: transcriptPath,
     last_applied_title: null,
     locked_segments: [],
+    summary_auto_locked: false,
+    user_turn_count: 0,
     whole_name_protected: false,
     protection_reason: null,
     user_messages: [],
@@ -155,6 +159,11 @@ export function loadState(filePath, sessionId, defaults = {}) {
       return {
         ...createEmptyState(sessionId, defaults),
         ...parsed,
+        summary_auto_locked: Boolean(parsed.summary_auto_locked),
+        user_turn_count:
+          typeof parsed.user_turn_count === "number" && parsed.user_turn_count >= 0
+            ? parsed.user_turn_count
+            : 0,
         locked_segments: SEGMENTS.filter(
           (segment) => Array.isArray(parsed.locked_segments) && parsed.locked_segments.includes(segment),
         ),
@@ -172,6 +181,11 @@ export function loadState(filePath, sessionId, defaults = {}) {
 export function saveState(filePath, state) {
   const next = {
     ...state,
+    summary_auto_locked: Boolean(state.summary_auto_locked),
+    user_turn_count:
+      typeof state.user_turn_count === "number" && state.user_turn_count >= 0
+        ? state.user_turn_count
+        : 0,
     locked_segments: SEGMENTS.filter((segment) => state.locked_segments.includes(segment)),
     user_messages: (state.user_messages ?? []).slice(-MAX_STORED_MESSAGES),
     updated_at: new Date().toISOString(),
@@ -265,6 +279,7 @@ export function reconcileWithExternalSummary(inputState, externalSummary) {
       state.protection_reason = null;
       state.last_applied_title = current;
       state.language = parsed.language;
+      state.summary_auto_locked = true;
       const validStatuses = STATUSES[parsed.language] ?? STATUSES.zh;
       state.locked_segments = validStatuses.includes(parsed.parts[0]) ? [] : ["status"];
     }
@@ -304,7 +319,9 @@ export function reconcileWithExternalSummary(inputState, externalSummary) {
   if (currentParsed) {
     state.last_applied_title = current;
     state.language = currentParsed.language;
-    state.locked_segments = [];
+    state.summary_auto_locked = true;
+    const validStatuses = STATUSES[currentParsed.language] ?? STATUSES.zh;
+    state.locked_segments = validStatuses.includes(currentParsed.parts[0]) ? [] : ["status"];
     return state;
   }
 
@@ -334,13 +351,17 @@ export async function updateSessionTitle({
   return withSessionLock(file, async () => {
     const existing = loadState(file, sessionId, { language, cwd });
     let state = existing ?? createEmptyState(sessionId, { language, cwd });
+    let transcriptUserTurns = 0;
     if (state.transcript_path) {
       const info = readTranscriptInfo(state.transcript_path);
       if (info.summary) {
         state = reconcileWithExternalSummary(state, info.summary);
       }
-      if (info.userMessages.length > 0 && state.user_messages.length === 0) {
-        state.user_messages = info.userMessages.slice(-MAX_STORED_MESSAGES);
+      if (info.userMessages.length > 0) {
+        transcriptUserTurns = info.userMessages.length;
+        if (state.user_messages.length === 0) {
+          state.user_messages = info.userMessages.slice(-MAX_STORED_MESSAGES);
+        }
       }
     }
 
@@ -359,9 +380,26 @@ export async function updateSessionTitle({
       };
     }
 
+    const observedTurns = Math.max(
+      state.user_turn_count || 0,
+      state.user_messages.length,
+      transcriptUserTurns,
+    );
+    const turnCount = observedTurns > 0 ? observedTurns : 1;
+
+    const summaryAutoLockedBefore = shouldLockSummaryBeforeMerge({
+      currentTitle: state.last_applied_title ?? "",
+      summaryAutoLocked: state.summary_auto_locked,
+      turnCount,
+    });
+    const effectiveLocks =
+      summaryAutoLockedBefore && !state.locked_segments.includes("initial_request")
+        ? [...state.locked_segments, "initial_request"]
+        : state.locked_segments;
+
     const merged = mergeTitle({
       currentTitle: state.last_applied_title,
-      locks: state.locked_segments,
+      locks: effectiveLocks,
       wholeProtected: false,
       args,
       language: activeLanguage,
@@ -385,9 +423,27 @@ export async function updateSessionTitle({
       };
     }
 
+    state.user_turn_count = Math.max(state.user_turn_count || 0, observedTurns);
+    if (summaryAutoLockedBefore) {
+      state.summary_auto_locked = true;
+    }
+
+    const userLocked = state.locked_segments.map((segment) =>
+      segment === "initial_request" ? "summary" : segment,
+    );
+    const summaryAutoLockedAfter =
+      state.summary_auto_locked ||
+      shouldAutoLockSummary({
+        status: merged.parts[0],
+        summary: merged.parts[1],
+        turnCount,
+        language: merged.language,
+      });
+
     const responseText = MESSAGES[merged.language] ?? activeText;
     const changed = merged.title !== state.last_applied_title;
     state.last_applied_title = merged.title;
+    state.summary_auto_locked = summaryAutoLockedAfter;
     state.language = merged.language;
     saveState(file, state);
     const ttyResult = writeTerminalTitle(merged.title, env);
@@ -396,12 +452,13 @@ export async function updateSessionTitle({
       ok: true,
       changed,
       title: merged.title,
-      locked: merged.locked,
+      locked: userLocked,
+      summaryAutoLocked: summaryAutoLockedAfter,
       language: merged.language,
       terminalUpdated: ttyResult.written,
       message: changed
-        ? responseText.updated(merged.title, merged.locked)
-        : responseText.unchanged(merged.title, merged.locked),
+        ? responseText.updated(merged.title, userLocked, summaryAutoLockedAfter)
+        : responseText.unchanged(merged.title, userLocked, summaryAutoLockedAfter),
     };
   });
 }

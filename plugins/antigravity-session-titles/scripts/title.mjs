@@ -1,10 +1,17 @@
 /**
  * 三段式会话标题纯函数：解析、格式化、会话摘要提取、段锁合并与 UTF-8 字节预算。
  *
- * 与 plugins/dsh-session-titles/lib/title.js 保持一致的核心规则，零第三方依赖。
+ * 与全仓各 JS 插件（Antigravity / Gemini CLI / T3 Code / DSH）保持一致的核心规则，零第三方依赖。
  */
 
 export const SEGMENTS = ["status", "initial_request", "progress"];
+
+export const SUMMARY_LOCK_MAX_TURNS = 5;
+
+export const IMPLEMENTATION_STATUSES = {
+  zh: ["开发中", "测试", "修复", "已完成"],
+  en: ["Building", "Testing", "Fixing", "Completed"],
+};
 
 export const STATUSES = {
   zh: ["聊天", "摸底", "方案", "开发中", "测试", "修复", "待确认", "已完成", "搁置"],
@@ -235,6 +242,7 @@ const ZH_GENERIC = new Set([
   "方案",
   "项目",
   "会话",
+  "新会话",
   "标题",
   "工作",
   "需求",
@@ -253,9 +261,93 @@ const EN_GENERIC = new Set([
   "work",
   "project",
   "session",
+  "new session",
   "title",
   "current task",
 ]);
+
+/** 判断中间段是否为无具体信息量的通用占位词。 */
+export function isGenericSummary(summary, language) {
+  const text = normalizeText(summary);
+  if (!text) {
+    return true;
+  }
+  const generic = language === "en" ? EN_GENERIC : ZH_GENERIC;
+  return generic.has(language === "en" ? text.toLowerCase() : text);
+}
+
+/** 判断中间段是否为具体、可读的核心改动描述（用于实施阶段提前定型，避免误杀英文动宾短语）。 */
+function isConcreteSummary(summary, language) {
+  const text = normalizeText(summary);
+  if (!text || isGenericSummary(text, language)) {
+    return false;
+  }
+  if (
+    /(?:^|[\s])(?:~?\/|file:\/\/|\/Users\/|\/Applications\/)|\.(?:app|dmg|pkg|zip|tar|gz)\b/iu.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  if (language === "en") {
+    const words = text.split(/\s+/u).filter(Boolean);
+    if (words.length > 8 || /[,.!?;:]/u.test(text)) {
+      return false;
+    }
+    return !/^(please|help me|i want|i need|we need|how to|look at)\b/i.test(text);
+  }
+  if (/[，。；：！？、]/u.test(text) || /[的了吗呢吧啊呀]$/u.test(text)) {
+    return false;
+  }
+  if (/(这个项目|当前软件|帮我|请你|为什么)/u.test(text)) {
+    return false;
+  }
+  const cjk = [...text].filter((character) => /[\u3400-\u9fff]/u.test(character)).length;
+  return cjk <= 14;
+}
+
+/**
+ * 判断本次写入后是否应自动定型并锁定中间段（核心功能改动描述）：
+ * 1. 进入实施阶段（开发中/测试/修复/已完成）且中间段为具体改动描述（非占位词、非路径/口语废话）→ 立即提前定型；
+ * 2. 达到第 5 轮（turnCount >= SUMMARY_LOCK_MAX_TURNS）且中间段非空 → 硬上限兜底锁定。
+ */
+export function shouldAutoLockSummary({ status, summary, turnCount = 0, language = "zh" } = {}) {
+  const normalizedSummary = normalizeText(summary);
+  if (!normalizedSummary) {
+    return false;
+  }
+  const canonicalStatus = validateStatus(status, language) ?? normalizeText(status);
+  const implStatuses = IMPLEMENTATION_STATUSES[language] ?? IMPLEMENTATION_STATUSES.zh;
+  if (implStatuses.includes(canonicalStatus) && isConcreteSummary(normalizedSummary, language)) {
+    return true;
+  }
+  if (typeof turnCount === "number" && turnCount >= SUMMARY_LOCK_MAX_TURNS) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 合并前判断是否已应锁定中间段：
+ * - 已经自动定型锁定；或
+ * - 已超过 5 轮收敛窗口（turnCount > SUMMARY_LOCK_MAX_TURNS）且当前已有合法三段标题。
+ */
+export function shouldLockSummaryBeforeMerge({
+  currentTitle = "",
+  summaryAutoLocked = false,
+  turnCount = 0,
+} = {}) {
+  if (summaryAutoLocked) {
+    return true;
+  }
+  if (typeof turnCount === "number" && turnCount > SUMMARY_LOCK_MAX_TURNS) {
+    const parsed = typeof currentTitle === "string" ? parseTitle(currentTitle) : null;
+    if (parsed && normalizeText(parsed.parts[1])) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const SENSITIVE_PATTERN =
   /(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|passwd|secret|authorization\s*:|bearer\s+[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{8,}|密码|密钥|令牌|-----BEGIN [A-Z ]+PRIVATE KEY-----)/iu;
@@ -328,6 +420,8 @@ function pathTopic(input) {
 
 function polishTopic(topic, language) {
   let text = topic
+    .replace(/\bt3 code\b/giu, "T3 Code")
+    .replace(/\bt3code\b/giu, "T3 Code")
     .replace(/\bantigravity\b/giu, "Antigravity")
     .replace(/\bgemini cli\b/giu, "Gemini CLI")
     .replace(/\bgemini\b/giu, "Gemini")
@@ -553,9 +647,17 @@ export function diffSegments(left, right) {
 
 /**
  * 合并当前标题、段锁和智能体参数，生成最终三段式标题。
- * 中间段采用“会话摘要”策略：未锁定时允许智能体用 summary 修正或更新主题。
+ * 中间段采用“核心改动定型”策略：未锁定（含前 5 轮定型窗口内）允许用 summary 修正，定型或人工锁定后保持原值。
  */
-export function mergeTitle({ currentTitle, locks = [], wholeProtected = false, args, language, maxBytes = DEFAULT_MAX_BYTES, messages = [] }) {
+export function mergeTitle({
+  currentTitle,
+  locks = [],
+  wholeProtected = false,
+  args,
+  language,
+  maxBytes = DEFAULT_MAX_BYTES,
+  messages = [],
+}) {
   if (wholeProtected) {
     return { error: "whole" };
   }

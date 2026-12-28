@@ -1,7 +1,7 @@
 {
   "name": "agent-session-titles",
-  "version": "0.8.2",
-  "description": "安装支持中英文的 Codex、Claude Code、DeepSeek Harness、Antigravity 与 Gemini CLI 本地会话标题插件",
+  "version": "0.9.0",
+  "description": "安装支持中英文的 Codex、Claude Code、DeepSeek Harness、Antigravity、Gemini CLI 与 T3 Code 本地会话标题插件",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -34,5 +34,5 @@
     "node": ">=20"
   },
   "os": ["darwin", "linux"],
-  "keywords": ["codex", "claude-code", "deepseek-harness", "dsh", "antigravity", "gemini-cli", "plugin", "session-title", "hooks"]
+  "keywords": ["codex", "claude-code", "deepseek-harness", "dsh", "antigravity", "gemini-cli", "t3-code", "plugin", "session-title", "hooks"]
 }

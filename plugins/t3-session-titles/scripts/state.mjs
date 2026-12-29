@@ -11,10 +11,12 @@ import { MESSAGES } from "./messages.mjs";
 import { createDefaultBridge, isValidThreadId, resolveT3Home } from "./t3-bridge.mjs";
 import {
   DEFAULT_MAX_BYTES,
+  DEFAULT_STATUS_MODE,
   SEGMENTS,
   STATUSES,
   diffSegments,
   mergeTitle,
+  normalizeCustomStatuses,
   parseTitle,
   shouldAutoLockSummary,
   shouldLockSummaryBeforeMerge,
@@ -46,9 +48,16 @@ export function readPluginConfig(dataDir) {
     const requestedBytes = Number(parsed?.maxTitleBytes);
     const maxTitleBytes =
       Number.isInteger(requestedBytes) && requestedBytes >= 24 ? requestedBytes : DEFAULT_MAX_BYTES;
-    return { language, maxTitleBytes };
+    const statusMode = parsed?.statusMode === "strict" ? "strict" : DEFAULT_STATUS_MODE;
+    const customStatuses = normalizeCustomStatuses(parsed?.customStatuses);
+    return { language, maxTitleBytes, statusMode, customStatuses };
   } catch {
-    return { language: "zh", maxTitleBytes: DEFAULT_MAX_BYTES };
+    return {
+      language: "zh",
+      maxTitleBytes: DEFAULT_MAX_BYTES,
+      statusMode: DEFAULT_STATUS_MODE,
+      customStatuses: [],
+    };
   }
 }
 
@@ -495,6 +504,8 @@ export async function updateThreadTitle({
       language: activeLanguage,
       maxBytes: config.maxTitleBytes,
       messages: fallbackMessages,
+      statusMode: config.statusMode,
+      customStatuses: config.customStatuses,
     });
 
     if (merged.error) {

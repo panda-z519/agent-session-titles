@@ -5,14 +5,16 @@
 export const MESSAGES = {
   zh: {
     toolDescription:
-      "维护 T3 Code 主线程的三段式侧边栏标题「状态｜核心改动｜当前进展」。仅用于主线程（子代理会自动跳过）。中间段写整个会话的核心功能改动描述（4–12 字，纯问答写核心议题），在前 5 轮内定型，进入开发中/测试/修复/已完成或满 5 轮后自动锁定不再改动；常规推进阶段只传 status 和 progress（不传 summary）。标题仍准确时不要调用；若返回要求调用 t3_thread_update，请立即按返回标题执行一次 rename。",
-    statusDescription: "状态词：聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置（闲聊或纯问答用「聊天」）。",
+      "维护 T3 Code 主线程的三段式侧边栏标题「状态｜核心改动｜当前进展」。仅用于主线程（子代理会自动跳过）。状态优先用常用词，也可按环节/环境使用 2–6 字清晰短状态（如审查中、测试发版中、生产发布中、生产验收中、运维中、待发布、受阻）；已完成会话若返工须及时切回当前状态。中间段写整个会话的核心功能改动描述（4–12 字，纯问答写核心议题），在前 5 轮内定型，进入实施/交付态或满 5 轮后自动锁定不再改动；常规推进阶段只传 status 和 progress（不传 summary）。标题仍准确时不要调用；若返回要求调用 t3_thread_update，请立即按返回标题执行一次 rename。",
+    statusDescription:
+      "状态词：常用词为聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置（闲聊/纯问答用「聊天」）；需要细分环节或环境时可直接用 2–6 字无标点短状态（如调研、排查、审查中、待发布、测试发版中、生产发布中、生产验收中、运维中、运行中、受阻）。",
     progressDescription: "当前进展，简短明确，反映此刻正在做的小步操作，不包含分隔符（｜ 或 |）。",
     summaryDescription:
       "整个会话的核心功能改动描述（4–12 字，如「接入 T3 标题插件」）；首次调用时提供，仅在前 5 轮内且核心改动目标更明确时修正，定型锁定后无需再传，不要写单步操作、长句或路径。",
     legacyInitialDescription: "旧字段别名（同 summary），新调用请使用 summary。",
     threadIdDescription: "可选线程 ID；默认自动从 T3CODE_THREAD_ID 读取，一般无需填写。",
-    statusInvalid: "状态词不合法；请使用：聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置。",
+    statusInvalid:
+      "状态词不合法；请使用常用状态（聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置）或 2–6 字无标点短状态（如审查中、生产发布中、生产验收中）。",
     progressEmpty: "当前进展不能为空。",
     separator: "状态、会话摘要和当前进展里不能包含分隔符（｜ 或 |）。",
     length: "标题超出长度预算；请缩短当前进展或会话摘要。",
@@ -48,16 +50,16 @@ export const MESSAGES = {
   },
   en: {
     toolDescription:
-      'Maintain the T3 Code root thread three-part title "Status | Core change | Current progress". Root threads only (subagents are skipped automatically). The middle segment describes the core functional change of the whole session and locks automatically once entering Building/Testing/Fixing/Completed or by turn 5; omit summary during routine phase updates. If the result asks you to call t3_thread_update, immediately run it once with the exact returned title.',
+      'Maintain the T3 Code root thread three-part title "Status | Core change | Current progress". Root threads only (subagents are skipped automatically). Prefer standard statuses, or use a concise 1–3 word status when a specific phase or environment matters (e.g. Reviewing, Prod deploy, Prod QA, Operating, Blocked); switch away from Completed if rework starts. The middle segment describes the core functional change of the whole session and locks automatically once entering implementation/delivery or by turn 5; omit summary during routine phase updates. If the result asks you to call t3_thread_update, immediately run it once with the exact returned title.',
     statusDescription:
-      "Status word: Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused (use Chatting for Q&A or casual chat).",
+      "Status word: core options are Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused (use Chatting for Q&A); may also be a concise 1–3 word phase without punctuation (e.g. Investigating, Reviewing, Prod deploy, Prod QA, Operating, Blocked).",
     progressDescription: "Short current step progress without separators (｜ or |).",
     summaryDescription:
       "Concise core functional change of the whole session; provide on first call, refine only within the first 5 turns before it locks, and omit once finalized.",
     legacyInitialDescription: "Legacy alias for summary; prefer summary.",
     threadIdDescription: "Optional thread ID; automatically read from T3CODE_THREAD_ID.",
     statusInvalid:
-      "Invalid status word; use Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused.",
+      "Invalid status word; use Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, Paused, or a concise 1–3 word status without punctuation (e.g. Reviewing, Prod deploy, Prod QA).",
     progressEmpty: "Current progress must not be empty.",
     separator: "Status, session summary, and current progress must not contain separators (｜ or |).",
     length: "The title exceeds its byte budget; shorten the current progress or session summary.",

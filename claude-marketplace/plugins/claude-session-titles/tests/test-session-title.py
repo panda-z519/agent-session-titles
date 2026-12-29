@@ -427,7 +427,9 @@ class SessionTitleTests(unittest.TestCase):
 
     def test_invalid_titles_are_not_applied(self) -> None:
         invalid_titles = (
-            "处理中｜会话标题插件｜使用白名单外状态",
+            "非法状态！｜会话标题插件｜包含禁止标点",
+            "正在进行非常漫长的生产发布阶段｜会话标题插件｜状态超长",
+            "Building｜会话标题插件｜中文会话混入纯英文状态",
             "开发中｜缺少当前进展",
             "开发中｜｜当前进展为空",
         )
@@ -442,6 +444,90 @@ class SessionTitleTests(unittest.TestCase):
                 self.assertNotIn("sessionTitle", output)
                 self.assertIn("内容无效", output["additionalContext"])
                 self.assertFalse(self.applied_path(session_id).exists())
+
+    def test_flexible_statuses_and_strict_mode_config(self) -> None:
+        # 1. 默认灵活模式支持「审查中」「生产发布中」「生产验收中」并在进入交付态时提前锁定中间段
+        flex_sid = "flexible-status-session"
+        self.run_hook("SessionStart", flex_sid)
+        self.write_title(flex_sid, "线上排查｜支付回调异常｜查日志定位根因")
+        out1 = self.hook_output(self.run_hook("UserPromptSubmit", flex_sid))
+        self.assertEqual(out1["sessionTitle"], "线上排查｜支付回调异常｜查日志定位根因")
+        # 前期排查态不提前锁中间段
+        self.assertTrue(self.state(flex_sid)["middle_provisional"])
+
+        self.write_title(flex_sid, "生产发布中｜修复支付回调验签｜滚动发布 K3s")
+        out2 = self.hook_output(
+            self.run_hook(
+                "UserPromptSubmit",
+                flex_sid,
+                session_title="线上排查｜支付回调异常｜查日志定位根因",
+            )
+        )
+        self.assertEqual(out2["sessionTitle"], "生产发布中｜修复支付回调验签｜滚动发布 K3s")
+        # 下一轮确认后进入实施/交付态已锁定中间段
+        self.write_title(flex_sid, "生产验收中｜试图漂移的中间段｜核验线上回执")
+        out3 = self.hook_output(
+            self.run_hook(
+                "UserPromptSubmit",
+                flex_sid,
+                session_title="生产发布中｜修复支付回调验签｜滚动发布 K3s",
+            )
+        )
+        self.assertEqual(out3["sessionTitle"], "生产验收中｜修复支付回调验签｜核验线上回执")
+
+        # 2. strict 模式拒绝未配置的状态，但放行 customStatuses
+        (self.title_dir / "config.json").write_text(
+            json.dumps(
+                {"language": "zh", "statusMode": "strict", "customStatuses": ["审查中"]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        strict_bad_sid = "strict-bad-session"
+        self.write_title(strict_bad_sid, "生产发布中｜严格模式拒绝｜测试")
+        strict_bad_out = self.hook_output(self.run_hook("UserPromptSubmit", strict_bad_sid))
+        self.assertNotIn("sessionTitle", strict_bad_out)
+        self.assertIn("内容无效", strict_bad_out["additionalContext"])
+
+        strict_ok_sid = "strict-custom-session"
+        self.write_title(strict_ok_sid, "审查中｜严格模式自定义放行｜核对 PR")
+        strict_ok_out = self.hook_output(self.run_hook("UserPromptSubmit", strict_ok_sid))
+        self.assertEqual(strict_ok_out["sessionTitle"], "审查中｜严格模式自定义放行｜核对 PR")
+
+        # 3. 派生/无基线三段会话继承灵活状态（生产发布中）时不应锁死 status 段
+        (self.title_dir / "config.json").write_text(
+            json.dumps({"language": "zh", "statusMode": "flexible"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        derived_flex_sid = "derived-flex-status"
+        self.run_hook(
+            "SessionStart",
+            derived_flex_sid,
+            session_title="生产发布中｜订单服务升级｜滚动发布",
+        )
+        self.assertEqual(self.state(derived_flex_sid)["locked_parts"], [False, True, False])
+        self.write_title(derived_flex_sid, "生产验收中｜订单服务升级｜线上核验")
+        derived_out = self.hook_output(
+            self.run_hook(
+                "UserPromptSubmit",
+                derived_flex_sid,
+                session_title="生产发布中｜订单服务升级｜滚动发布",
+            )
+        )
+        self.assertEqual(derived_out["sessionTitle"], "生产验收中｜订单服务升级｜线上核验")
+
+        # 4. 英文 customStatuses 大小写归一化与 JS 端保持一致
+        (self.title_dir / "config.json").write_text(
+            json.dumps(
+                {"language": "en", "statusMode": "strict", "customStatuses": ["Prod Deploy"]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        en_custom_sid = "en-custom-case"
+        self.write_title(en_custom_sid, "prod deploy | Billing v2 | Rollout")
+        en_out = self.hook_output(self.run_hook("UserPromptSubmit", en_custom_sid))
+        self.assertEqual(en_out["sessionTitle"], "Prod Deploy | Billing v2 | Rollout")
 
     def test_invalid_session_id_cannot_escape_title_directory(self) -> None:
         escaped = self.root / "escaped.applied"

@@ -13,7 +13,9 @@ from typing import Any, Iterator
 
 from title_rules import (
     DEFAULT_LANGUAGE,
+    DEFAULT_STATUS_MODE,
     VALID_STATUSES,
+    normalize_custom_statuses,
     parse_requested_title,
     valid_parts,
 )
@@ -73,18 +75,29 @@ def acquire_session_lock(path: Path) -> Iterator[bool]:
         os.close(descriptor)
 
 
-def read_language(directory: Path) -> str:
+def read_config(directory: Path) -> tuple[str, str, tuple[str, ...]]:
     try:
         config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
-        return DEFAULT_LANGUAGE
+        return DEFAULT_LANGUAGE, DEFAULT_STATUS_MODE, ()
     if not isinstance(config, dict):
-        return DEFAULT_LANGUAGE
+        return DEFAULT_LANGUAGE, DEFAULT_STATUS_MODE, ()
     language = config.get("language")
-    return language if language in VALID_STATUSES else DEFAULT_LANGUAGE
+    resolved_lang = language if language in VALID_STATUSES else DEFAULT_LANGUAGE
+    status_mode = "strict" if config.get("statusMode") == "strict" else DEFAULT_STATUS_MODE
+    custom_statuses = normalize_custom_statuses(config.get("customStatuses"))
+    return resolved_lang, status_mode, custom_statuses
 
 
-def read_requested_title(path: Path, language: str) -> tuple[str, list[str] | None]:
+def read_language(directory: Path) -> str:
+    return read_config(directory)[0]
+
+
+def read_requested_title(
+    path: Path,
+    language: str,
+    custom_statuses: tuple[str, ...] = (),
+) -> tuple[str, list[str] | None]:
     try:
         content = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -95,7 +108,7 @@ def read_requested_title(path: Path, language: str) -> tuple[str, list[str] | No
     lines = content.splitlines()
     if len(lines) != 1:
         return "invalid", None
-    parts = parse_requested_title(lines[0], language)
+    parts = parse_requested_title(lines[0], language, custom_statuses=custom_statuses)
     return ("ok", parts) if parts is not None else ("invalid", None)
 
 

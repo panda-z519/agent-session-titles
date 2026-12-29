@@ -10,6 +10,7 @@
 
 import { writeFileSync } from "node:fs";
 import {
+  DEFAULT_STATUS_MODE,
   SEPARATORS,
   STATUSES,
   fallbackTitle,
@@ -17,6 +18,7 @@ import {
   foldTitleStateEvent,
   looksLikeBadTopic,
   mergeTitle,
+  normalizeCustomStatuses,
   normalizeText,
   parseTitle,
   shouldLockSummaryBeforeMerge,
@@ -36,9 +38,13 @@ export function resolveSettings(config) {
   const language = config?.language === "en" ? "en" : "zh";
   const requested = Number(config?.maxTitleBytes);
   const maxBytes = Number.isInteger(requested) && requested >= 20 ? requested : 80;
+  const statusMode = config?.statusMode === "strict" ? "strict" : DEFAULT_STATUS_MODE;
+  const customStatuses = normalizeCustomStatuses(config?.customStatuses);
   return {
     language,
     maxBytes,
+    statusMode,
+    customStatuses,
     text: MESSAGES[language],
     statuses: STATUSES[language],
     separator: SEPARATORS[language],
@@ -352,6 +358,8 @@ function registerTool(ctx, runtime) {
           language: settings.language,
           maxBytes: settings.maxBytes,
           messages,
+          statusMode: settings.statusMode,
+          customStatuses: settings.customStatuses,
         });
         if (merged.error !== undefined) {
           throw new Error(errorMessage(settings, merged.error));

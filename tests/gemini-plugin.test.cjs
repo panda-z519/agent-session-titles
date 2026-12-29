@@ -94,7 +94,36 @@ test("Gemini CLI 完整生命周期：SessionStart -> MCP set_session_title -> �
     const ttyOutput = fs.readFileSync(ttyFile, "utf8");
     assert.equal(ttyOutput, "\u001B]0;开发中｜Gemini CLI 标题扩展｜实现 MCP 与钩子\u0007");
 
-    // 4. 非法状态词应返回错误
+    // 4. 灵活状态词（生产验收中）应正常放行，含标点或超长非法状态词应返回错误
+    const flexRes = await handleJsonRpcRequest(
+      {
+        jsonrpc: "2.0",
+        id: 40,
+        method: "tools/call",
+        params: {
+          name: "set_session_title",
+          arguments: { status: "生产验收中", progress: "核验接口" },
+        },
+      },
+      { env, cwd: projectDir },
+    );
+    assert.equal(flexRes.result.isError, false);
+    assert.match(flexRes.result.content[0].text, /生产验收中｜Gemini CLI 标题扩展｜核验接口/);
+
+    // 切回原状态供后续 SessionEnd 断言
+    await handleJsonRpcRequest(
+      {
+        jsonrpc: "2.0",
+        id: 41,
+        method: "tools/call",
+        params: {
+          name: "set_session_title",
+          arguments: { status: "开发中", progress: "实现 MCP 与钩子" },
+        },
+      },
+      { env, cwd: projectDir },
+    );
+
     const badRes = await handleJsonRpcRequest(
       {
         jsonrpc: "2.0",
@@ -102,7 +131,7 @@ test("Gemini CLI 完整生命周期：SessionStart -> MCP set_session_title -> �
         method: "tools/call",
         params: {
           name: "set_session_title",
-          arguments: { status: "未知状态", progress: "测试" },
+          arguments: { status: "未知状态！超长非法状态描述", progress: "测试" },
         },
       },
       { env, cwd: projectDir },
@@ -433,7 +462,7 @@ test("Gemini CLI 回归：非法参数不污染轮次/自动锁定状态，跨�
       env,
     );
     const bad = await updateSessionTitle({
-      args: { session_id: sid, status: "非法状态词", summary: "测试", progress: "校验" },
+      args: { session_id: sid, status: "非法状态！超长句子描述", summary: "测试", progress: "校验" },
       cwd: workspace,
       env,
     });
@@ -441,6 +470,27 @@ test("Gemini CLI 回归：非法参数不污染轮次/自动锁定状态，跨�
     const persisted = loadState(stateFilePath(dataDir, sid), sid, { language: "zh", cwd: workspace });
     assert.equal(persisted.user_turn_count, 0);
     assert.equal(persisted.summary_auto_locked, false);
+
+    // 3. config.json 切换 strict 模式并配置 customStatuses
+    fs.writeFileSync(
+      path.join(dataDir, "config.json"),
+      JSON.stringify({ language: "zh", statusMode: "strict", customStatuses: ["审查中"] }),
+    );
+    const strictRejected = await updateSessionTitle({
+      args: { session_id: sid, status: "生产发布中", summary: "严格模式校验", progress: "尝试发布" },
+      cwd: workspace,
+      env,
+    });
+    assert.equal(strictRejected.ok, false);
+    assert.equal(strictRejected.code, "invalid_status");
+
+    const strictAllowed = await updateSessionTitle({
+      args: { session_id: sid, status: "审查中", summary: "严格模式校验", progress: "复核变更" },
+      cwd: workspace,
+      env,
+    });
+    assert.equal(strictAllowed.ok, true);
+    assert.equal(strictAllowed.title, "审查中｜严格模式校验｜复核变更");
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

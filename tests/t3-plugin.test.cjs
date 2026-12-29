@@ -620,14 +620,53 @@ test("跨端契约：T3 / Antigravity / Gemini / DSH 四端标题核心规则与
     assert.deepEqual(t3Title.STATUSES, mod.STATUSES);
     assert.deepEqual(t3Title.STATUS_ALIASES, mod.STATUS_ALIASES);
     assert.deepEqual(t3Title.IMPLEMENTATION_STATUSES, mod.IMPLEMENTATION_STATUSES);
+    assert.deepEqual(t3Title.PRE_IMPLEMENTATION_STATUSES, mod.PRE_IMPLEMENTATION_STATUSES);
     assert.equal(t3Title.SUMMARY_LOCK_MAX_TURNS, mod.SUMMARY_LOCK_MAX_TURNS);
+
+    const flexSamples = [
+      ["生产发布中", "zh", true],
+      ["审查中", "zh", true],
+      ["生产验收中", "zh", true],
+      ["K3s发布中", "zh", true],
+      ["生产发布中！", "zh", false],
+      ["Building", "zh", false],
+      ["Prod deploy", "en", true],
+      ["Failed to deploy", "en", false],
+      ["测试", "en", false],
+    ];
+    for (const [val, lang, expected] of flexSamples) {
+      assert.equal(t3Title.isValidFlexibleStatus(val, lang), expected, `t3 flex: ${val}`);
+      assert.equal(mod.isValidFlexibleStatus(val, lang), expected, `mod flex: ${val}`);
+    }
+
+    const preSamples = [
+      ["线上排查", "zh", true],
+      ["待审批", "zh", true],
+      ["排查修复中", "zh", false],
+      ["方案开发中", "zh", false],
+      ["生产发布中", "zh", false],
+      ["Bug investigation", "en", true],
+      ["Pending confirmation", "en", true],
+      ["Quick chatting", "en", true],
+      ["Prod confirm", "en", false],
+      ["Confirm deploy", "en", false],
+      ["Prod QA", "en", false],
+    ];
+    for (const [val, lang, expected] of preSamples) {
+      assert.equal(t3Title.isPreImplementationStatus(val, lang), expected, `t3 pre: ${val}`);
+      assert.equal(mod.isPreImplementationStatus(val, lang), expected, `mod pre: ${val}`);
+    }
 
     const cases = [
       { status: "摸底", summary: "项目接入调研", turnCount: 2, language: "zh" },
+      { status: "线上排查", summary: "排查日志根因", turnCount: 2, language: "zh" },
       { status: "开发中", summary: "接入 T3 标题插件", turnCount: 2, language: "zh" },
+      { status: "生产发布中", summary: "成本票二期上线", turnCount: 2, language: "zh" },
       { status: "开发中", summary: "当前任务", turnCount: 2, language: "zh" },
       { status: "方案", summary: "架构评审", turnCount: 5, language: "zh" },
       { status: "Building", summary: "Add T3 title plugin", turnCount: 2, language: "en" },
+      { status: "Bug investigation", summary: "Trace auth timeout", turnCount: 2, language: "en" },
+      { status: "Prod deploy", summary: "Roll out billing v2", turnCount: 2, language: "en" },
       { status: "Planning", summary: "Current task", turnCount: 5, language: "en" },
     ];
     for (const sample of cases) {
@@ -859,6 +898,101 @@ test("中间段核心改动定型策略：实施阶段提前定型锁定 + 讨�
     });
     assert.equal(p3.title, "测试｜修正后的核心改动｜跑回归");
     assert.equal(p3.summaryAutoLocked, true);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("T3 灵活状态支持（生产发布中/审查中/生产验收中）、格式护栏、strict 模式与 customStatuses", async () => {
+  const { stateMod } = await loadModules();
+  const dataDir = makeTempDir();
+  const tid = "99990000-1111-2222-3333-444455556666";
+  let remote = { threadId: tid, title: "Auto", titleRenamed: false, isSubagent: false, runCount: 1 };
+  const bridge = {
+    readThreadSnapshot: () => ({ ...remote }),
+    canDirectWrite: () => true,
+    renameThreadDirect: ({ title }) => {
+      remote = { ...remote, title, titleRenamed: true };
+      return { ok: true, title };
+    },
+  };
+  const env = { T3CODE_THREAD_ID: tid, T3_TITLE_DATA_DIR: dataDir };
+
+  try {
+    // 1. 前期排查态不提前锁定中间段
+    const r1 = await stateMod.updateThreadTitle({
+      args: { status: "线上排查", summary: "初版排查目标", progress: "查日志" },
+      env,
+      bridge,
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.title, "线上排查｜初版排查目标｜查日志");
+    assert.equal(r1.summaryAutoLocked, false);
+
+    // 2. 进入灵活交付态「生产发布中」放行且自动定型中间段
+    remote.runCount = 2;
+    const r2 = await stateMod.updateThreadTitle({
+      args: { status: "生产发布中", summary: "成本票二期上线", progress: "滚动发布 K3s" },
+      env,
+      bridge,
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.title, "生产发布中｜成本票二期上线｜滚动发布 K3s");
+    assert.equal(r2.summaryAutoLocked, true);
+
+    // 3. 切到「生产验收中」继续流转，且已定型的中间段不再被改写
+    remote.runCount = 3;
+    const r3 = await stateMod.updateThreadTitle({
+      args: { status: "生产验收中", summary: "试图漂移", progress: "核验接口与页面" },
+      env,
+      bridge,
+    });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.title, "生产验收中｜成本票二期上线｜核验接口与页面");
+
+    // 4. 非法格式（含标点/超长句/跨语言）在灵活模式下依然被拒
+    const badPunct = await stateMod.updateThreadTitle({
+      args: { status: "生产验收中！", progress: "核验" },
+      env,
+      bridge,
+    });
+    assert.equal(badPunct.ok, false);
+    assert.equal(badPunct.code, "invalid_status");
+
+    const badLong = await stateMod.updateThreadTitle({
+      args: { status: "正在进行非常漫长的生产验证", progress: "核验" },
+      env,
+      bridge,
+    });
+    assert.equal(badLong.ok, false);
+
+    const badCrossLang = await stateMod.updateThreadTitle({
+      args: { status: "Reviewing", progress: "核验" },
+      env,
+      bridge,
+    });
+    assert.equal(badCrossLang.ok, false);
+
+    // 5. config.json 切换为 strict 模式 + customStatuses
+    fs.writeFileSync(
+      path.join(dataDir, "config.json"),
+      JSON.stringify({ language: "zh", statusMode: "strict", customStatuses: ["审查中"] }),
+    );
+    const strictBlocked = await stateMod.updateThreadTitle({
+      args: { status: "生产验收中", progress: "严格模式拒绝" },
+      env,
+      bridge,
+    });
+    assert.equal(strictBlocked.ok, false);
+    assert.equal(strictBlocked.code, "invalid_status");
+
+    const strictCustom = await stateMod.updateThreadTitle({
+      args: { status: "审查中", progress: "复核提交" },
+      env,
+      bridge,
+    });
+    assert.equal(strictCustom.ok, true);
+    assert.equal(strictCustom.title, "审查中｜成本票二期上线｜复核提交");
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }

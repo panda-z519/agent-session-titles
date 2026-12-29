@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 
 from title_rules import (  # noqa: E402
     DEFAULT_LANGUAGE,
+    DEFAULT_STATUS_MODE,
     NO_BRANCH_NAMES,
     PHASE_INITIALIZING,
     PHASE_MANAGED,
@@ -33,6 +34,7 @@ from title_rules import (  # noqa: E402
     emit,
     format_requested_title,
     merge_protected_title,
+    normalize_custom_statuses,
     parse_three_part_title,
     protected_segments,
     should_auto_lock_middle,
@@ -60,14 +62,21 @@ EMPTY_STATE_TTL_SECONDS = 7 * 24 * 60 * 60
 SESSION_DATA_SUFFIXES = (".state.json", ".txt", ".applied")
 
 
-def read_language(config_file: Path) -> str:
+def read_config(config_file: Path) -> tuple[str, str, tuple[str, ...]]:
     try:
         config = json.loads(config_file.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
-        return DEFAULT_LANGUAGE
-    if not isinstance(config, dict) or config.get("language") not in SUPPORTED_LANGUAGES:
-        return DEFAULT_LANGUAGE
-    return config["language"]
+        return DEFAULT_LANGUAGE, DEFAULT_STATUS_MODE, ()
+    if not isinstance(config, dict):
+        return DEFAULT_LANGUAGE, DEFAULT_STATUS_MODE, ()
+    language = config.get("language") if config.get("language") in SUPPORTED_LANGUAGES else DEFAULT_LANGUAGE
+    status_mode = "strict" if config.get("statusMode") == "strict" else DEFAULT_STATUS_MODE
+    custom_statuses = normalize_custom_statuses(config.get("customStatuses"))
+    return language, status_mode, custom_statuses
+
+
+def read_language(config_file: Path) -> str:
+    return read_config(config_file)[0]
 
 
 def project_context(cwd: str, language: str) -> tuple[bool, str, str]:
@@ -295,12 +304,27 @@ def read_requested_title(title_file: Path) -> tuple[str, str, str]:
     return "ok", cleaned, content
 
 
-def title_file_rejected(state: dict[str, Any], title_file: Path, language: str) -> bool:
+def title_file_rejected(
+    state: dict[str, Any],
+    title_file: Path,
+    language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
+) -> bool:
     file_result, file_content, _ = read_requested_title(title_file)
     if file_result != "ok":
         return False
-    requested = format_requested_title(file_content, language)
-    return not requested or not automatic_status_is_valid(state, requested, language)
+    requested = format_requested_title(
+        file_content, language, custom_statuses=custom_statuses
+    )
+    return not requested or not automatic_status_is_valid(
+        state,
+        requested,
+        language,
+        status_mode=status_mode,
+        custom_statuses=custom_statuses,
+    )
 
 
 def new_initial_state(
@@ -564,6 +588,9 @@ def apply_requested_title(
     title_file: Path,
     fallback_title: str,
     language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
 ) -> str:
     session_id = state["session_id"]
     if state.get("pending_update"):
@@ -602,7 +629,9 @@ def apply_requested_title(
     requested = (
         fallback_title
         if use_fallback
-        else format_requested_title(file_content, language)
+        else format_requested_title(
+            file_content, language, custom_statuses=custom_statuses
+        )
     )
     if not requested:
         state["last_result"] = "invalid_title"
@@ -623,7 +652,13 @@ def apply_requested_title(
     desired = merge_protected_title(state, current, requested)
     if not desired:
         return mark_source_unconfirmed(state, state_file, current)
-    if not use_fallback and not automatic_status_is_valid(state, desired, language):
+    if not use_fallback and not automatic_status_is_valid(
+        state,
+        desired,
+        language,
+        status_mode=status_mode,
+        custom_statuses=custom_statuses,
+    ):
         state["last_result"] = "invalid_title"
         state["last_error"] = "invalid_title"
         write_state(state_file, state)
@@ -662,8 +697,19 @@ def emit_state_context(
     language: str,
     *,
     result: str = "ok",
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
 ) -> None:
-    rejected = bool(state and title_file_rejected(state, title_file, language))
+    rejected = bool(
+        state
+        and title_file_rejected(
+            state,
+            title_file,
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
+        )
+    )
     context = context_for_state(
         state, phase_result, current, title_file, language, rejected=rejected
     )
@@ -720,7 +766,7 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
 
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     state_dir = home / "session-titles"
-    language = read_language(state_dir / "config.json")
+    language, status_mode, custom_statuses = read_config(state_dir / "config.json")
     try:
         state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError:
@@ -777,7 +823,17 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
                 emit(event, result=result, language=language)
             else:
                 _, current = read_thread_name(database, session_id)
-                emit_state_context(event, state, result, current, title_file, language, result=result)
+                emit_state_context(
+                    event,
+                    state,
+                    result,
+                    current,
+                    title_file,
+                    language,
+                    result=result,
+                    status_mode=status_mode,
+                    custom_statuses=custom_statuses,
+                )
             return 0
 
     if state.get("auto_name_guard") and state.get("phase") == PHASE_MANAGED:
@@ -794,7 +850,15 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
                 emit(event, result=current_result, language=language)
             else:
                 emit_state_context(
-                    event, state, current_result, "", title_file, language, result=current_result
+                    event,
+                    state,
+                    current_result,
+                    "",
+                    title_file,
+                    language,
+                    result=current_result,
+                    status_mode=status_mode,
+                    custom_statuses=custom_statuses,
                 )
             return 0
         if title_file.exists() and event in {"PostToolUse", "Stop"}:
@@ -810,7 +874,14 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
                 emit(event, result=RESULT_IO_ERROR, language=language)
                 return 0
             result = apply_requested_title(
-                state, database, state_file, title_file, fallback_title, language
+                state,
+                database,
+                state_file,
+                title_file,
+                fallback_title,
+                language,
+                status_mode=status_mode,
+                custom_statuses=custom_statuses,
             )
             emit(event, result=result, language=language)
             return 0
@@ -822,14 +893,30 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
             return 0
         if became_managed and event == "Stop":
             result = apply_requested_title(
-                state, database, state_file, title_file, fallback_title, language
+                state,
+                database,
+                state_file,
+                title_file,
+                fallback_title,
+                language,
+                status_mode=status_mode,
+                custom_statuses=custom_statuses,
             )
             emit(event, result=result, language=language)
             return 0
         if event == "Stop":
             emit(event, language=language)
             return 0
-        emit_state_context(event, state, "ok", current, title_file, language)
+        emit_state_context(
+            event,
+            state,
+            "ok",
+            current,
+            title_file,
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
+        )
         return 0
 
     if state.get("phase") == PHASE_SOURCE_UNCONFIRMED:
@@ -837,12 +924,28 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
         if event == "Stop":
             emit(event, language=language)
         else:
-            emit_state_context(event, state, PHASE_SOURCE_UNCONFIRMED, current, title_file, language)
+            emit_state_context(
+                event,
+                state,
+                PHASE_SOURCE_UNCONFIRMED,
+                current,
+                title_file,
+                language,
+                status_mode=status_mode,
+                custom_statuses=custom_statuses,
+            )
         return 0
 
     if event in {"Stop", "PostToolUse"}:
         result = apply_requested_title(
-            state, database, state_file, title_file, fallback_title, language
+            state,
+            database,
+            state_file,
+            title_file,
+            fallback_title,
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
         )
         emit(event, result=result, language=language)
         return 0
@@ -855,7 +958,14 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
     ):
         # 先按上一轮的 user_turn_count 补偿同步上一轮遗留的标题文件，避免吞掉第 5 轮定型或提前误锁第 4 轮
         prompt_apply_result = apply_requested_title(
-            state, database, state_file, title_file, fallback_title, language
+            state,
+            database,
+            state_file,
+            title_file,
+            fallback_title,
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
         )
 
     if event == "UserPromptSubmit":
@@ -882,13 +992,30 @@ def run_session_transaction(payload: dict[str, Any]) -> int:
             )
             return 0
         if reconcile_result != "ok":
-            emit_state_context(event, state, RESULT_NAME_CONFLICT, current, title_file, language)
+            emit_state_context(
+                event,
+                state,
+                RESULT_NAME_CONFLICT,
+                current,
+                title_file,
+                language,
+                status_mode=status_mode,
+                custom_statuses=custom_statuses,
+            )
             return 0
 
     current_for_context = current if current_result == "ok" else ""
     result_for_context = current_result if current_result != "ok" else prompt_apply_result
     emit_state_context(
-        event, state, result_for_context, current_for_context, title_file, language, result=result_for_context
+        event,
+        state,
+        result_for_context,
+        current_for_context,
+        title_file,
+        language,
+        result=result_for_context,
+        status_mode=status_mode,
+        custom_statuses=custom_statuses,
     )
     return 0
 

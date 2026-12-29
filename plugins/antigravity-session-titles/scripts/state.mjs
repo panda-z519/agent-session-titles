@@ -5,7 +5,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DEFAULT_MAX_BYTES, SEGMENTS, STATUSES, diffSegments, parseTitle } from "./title.mjs";
+import {
+  DEFAULT_MAX_BYTES,
+  DEFAULT_STATUS_MODE,
+  SEGMENTS,
+  STATUSES,
+  diffSegments,
+  normalizeCustomStatuses,
+  parseTitle,
+} from "./title.mjs";
 export { cleanupStaleStates } from "./cleanup.mjs";
 
 export const STATE_VERSION = 1;
@@ -38,9 +46,16 @@ export function readPluginConfig(dataDir) {
     const requestedBytes = Number(parsed?.maxTitleBytes);
     const maxTitleBytes =
       Number.isInteger(requestedBytes) && requestedBytes >= 24 ? requestedBytes : DEFAULT_MAX_BYTES;
-    return { language, maxTitleBytes };
+    const statusMode = parsed?.statusMode === "strict" ? "strict" : DEFAULT_STATUS_MODE;
+    const customStatuses = normalizeCustomStatuses(parsed?.customStatuses);
+    return { language, maxTitleBytes, statusMode, customStatuses };
   } catch {
-    return { language: "zh", maxTitleBytes: DEFAULT_MAX_BYTES };
+    return {
+      language: "zh",
+      maxTitleBytes: DEFAULT_MAX_BYTES,
+      statusMode: DEFAULT_STATUS_MODE,
+      customStatuses: [],
+    };
   }
 }
 

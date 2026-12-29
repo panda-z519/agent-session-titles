@@ -12,7 +12,7 @@ import { MESSAGES } from "./messages.mjs";
 import { readPluginConfig, resolveDataDir, updateThreadTitle } from "./state.mjs";
 
 const PROTOCOL_VERSION = "2024-11-05";
-const SERVER_INFO = { name: "t3-session-titles", version: "0.9.0" };
+const SERVER_INFO = { name: "t3-session-titles", version: "0.10.0" };
 
 export function buildToolDefinition(language) {
   const text = MESSAGES[language] ?? MESSAGES.zh;

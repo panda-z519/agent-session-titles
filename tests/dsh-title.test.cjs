@@ -63,7 +63,25 @@ test("formatTitle 与 validateStatus", async () => {
   assert.equal(formatTitle(["", "标题", "实现"], "zh"), "");
   assert.equal(validateStatus("开发中", "zh"), "开发中");
   assert.equal(validateStatus("Building", "en"), "Building");
-  assert.equal(validateStatus("瞎写", "zh"), null);
+  // 默认灵活模式放行 2–6 字无标点精准状态，同时拒绝长句、标点、路径、跨语言
+  assert.equal(validateStatus("生产发布中", "zh"), "生产发布中");
+  assert.equal(validateStatus("审查中", "zh"), "审查中");
+  assert.equal(validateStatus("生产验收中", "zh"), "生产验收中");
+  assert.equal(validateStatus("K3s发布中", "zh"), "K3s发布中");
+  assert.equal(validateStatus("Prod deploy", "en"), "Prod deploy");
+  assert.equal(validateStatus("Code review", "en"), "Code review");
+  assert.equal(validateStatus("生产发布中！", "zh"), null);
+  assert.equal(validateStatus("正在进行漫长的生产发布流程", "zh"), null);
+  assert.equal(validateStatus("Building", "zh"), null);
+  assert.equal(validateStatus("测", "zh"), null);
+  assert.equal(validateStatus("测试", "en"), null);
+  // 严格模式仍拒绝白名单外词，并放行 customStatuses
+  assert.equal(validateStatus("瞎写", "zh", { statusMode: "strict" }), null);
+  assert.equal(validateStatus("生产发布中", "zh", { statusMode: "strict" }), null);
+  assert.equal(
+    validateStatus("生产发布中", "zh", { statusMode: "strict", customStatuses: ["生产发布中"] }),
+    "生产发布中",
+  );
 });
 
 test("fallbackTitle 生成三段式且不超过字节预算", async () => {
@@ -242,12 +260,34 @@ test("mergeTitle 校验状态词与自由格式", async () => {
   const invalid = mergeTitle({
     current: undefined,
     state: { lastAuto: null, locks: [], whole: false },
-    args: { status: "瞎写", progress: "进展" },
+    args: { status: "生产发布中！", progress: "进展" },
     language: "zh",
     maxBytes: 80,
     firstMessage: "需求",
   });
   assert.equal(invalid.error, "status");
+
+  const strictInvalid = mergeTitle({
+    current: undefined,
+    state: { lastAuto: null, locks: [], whole: false },
+    args: { status: "生产发布中", progress: "进展" },
+    language: "zh",
+    maxBytes: 80,
+    firstMessage: "需求",
+    statusMode: "strict",
+  });
+  assert.equal(strictInvalid.error, "status");
+
+  const flexibleValid = mergeTitle({
+    current: undefined,
+    state: { lastAuto: null, locks: [], whole: false },
+    args: { status: "生产发布中", summary: "订单服务升级", progress: "灰度滚动" },
+    language: "zh",
+    maxBytes: 80,
+    firstMessage: "需求",
+  });
+  assert.equal(flexibleValid.error, undefined);
+  assert.equal(flexibleValid.title, "生产发布中｜订单服务升级｜灰度滚动");
 
   const whole = mergeTitle({
     current: { title: "自由格式" },
@@ -304,14 +344,34 @@ test("firstUserMessage 优先使用 titleInput 投影", async () => {
   assert.equal(firstUserMessage(ctx, session), "来自 titleInput 投影");
 });
 
-test("validateStatus 支持零歧义词形变体并继续拒绝有歧义词", async () => {
-  const { validateStatus } = await titlePromise;
+test("validateStatus 支持零歧义词形变体、灵活短语护栏与严格模式切换", async () => {
+  const { validateStatus, shouldAutoLockSummary } = await titlePromise;
   assert.equal(validateStatus("测试中", "zh"), "测试");
   assert.equal(validateStatus("修复中", "zh"), "修复");
   assert.equal(validateStatus("完成", "zh"), "已完成");
   assert.equal(validateStatus("done", "en"), "Completed");
-  assert.equal(validateStatus("进行中", "zh"), null);
-  assert.equal(validateStatus("处理中", "zh"), null);
+  // 严格模式下拒绝白名单外词
+  assert.equal(validateStatus("进行中", "zh", { statusMode: "strict" }), null);
+  assert.equal(validateStatus("处理中", "zh", { statusMode: "strict" }), null);
+  // 灵活模式下放行精准细分状态，并拒绝超长/标点/路径/报错
+  assert.equal(validateStatus("生产验收中", "zh"), "生产验收中");
+  assert.equal(validateStatus("审查中", "zh"), "审查中");
+  assert.equal(validateStatus("/tmp/deploy.sh", "zh"), null);
+  assert.equal(validateStatus("Error: timeout", "en"), null);
+  assert.equal(validateStatus("Too many words in status", "en"), null);
+  // 前期探索态不提前锁定中间段，灵活实施/交付态提前锁定中间段
+  assert.equal(
+    shouldAutoLockSummary({ status: "线上排查", summary: "排查超时根因", turnCount: 1, language: "zh" }),
+    false,
+  );
+  assert.equal(
+    shouldAutoLockSummary({ status: "生产发布中", summary: "成本票二期上线", turnCount: 2, language: "zh" }),
+    true,
+  );
+  assert.equal(
+    shouldAutoLockSummary({ status: "审查中", summary: "核对代码改动", turnCount: 2, language: "zh" }),
+    true,
+  );
 });
 
 test("topicFromMessage 过滤报错原文与无意义短词，保留打招呼与自然语言需求，mergeTitle 报告字节截断", async () => {

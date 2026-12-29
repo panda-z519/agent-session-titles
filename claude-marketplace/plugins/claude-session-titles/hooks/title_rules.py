@@ -74,6 +74,74 @@ IMPLEMENTATION_STATUSES = {
     "zh": frozenset({"开发中", "测试", "修复", "已完成"}),
     "en": frozenset({"Building", "Testing", "Fixing", "Completed"}),
 }
+DEFAULT_STATUS_MODE = "flexible"
+STATUS_MODES = frozenset({"flexible", "strict"})
+RECOMMENDED_FLEXIBLE_STATUSES = {
+    "zh": frozenset(
+        {
+            "调研",
+            "排查",
+            "审查中",
+            "测试发版中",
+            "测试验收中",
+            "待发布",
+            "生产发布中",
+            "生产验收中",
+            "运维中",
+            "运行中",
+            "受阻",
+        }
+    ),
+    "en": frozenset(
+        {
+            "Researching",
+            "Investigating",
+            "Reviewing",
+            "Staging deploy",
+            "Prod deploy",
+            "Prod QA",
+            "Operating",
+            "Blocked",
+        }
+    ),
+}
+PRE_IMPLEMENTATION_STATUSES = {
+    "zh": frozenset({"聊天", "摸底", "调研", "排查", "方案", "待确认", "搁置"}),
+    "en": frozenset(
+        {
+            "Chatting",
+            "Scoping",
+            "Researching",
+            "Investigating",
+            "Planning",
+            "Awaiting confirmation",
+            "Paused",
+        }
+    ),
+}
+ZH_PRE_IMPL_PATTERN = re.compile(
+    r"(?:聊天|闲聊|问答|咨询|摸底|调研|排查|方案|规划|讨论|待确认|待拍板|待审批|待评审|确认中|搁置|暂缓)"
+)
+ZH_STRONG_IMPL_PATTERN = re.compile(
+    r"(?:开发中|修复中|实施中|审查中|发布中|发版中|部署中|验收中|上线中|已完成)"
+)
+EN_PRE_IMPL_PATTERN = re.compile(
+    r"\b(?:chat(?:ting)?|scop(?:e|ing)|research(?:ing)?|investigat(?:e|ing|ion)|"
+    r"plan(?:ning)?|paus(?:e|ed|ing)|hold(?:ing)?|"
+    r"(?:await(?:ing)?|wait(?:ing)?|pending|need(?:ing)?)\s+confirm\w*|confirming)\b",
+    re.IGNORECASE,
+)
+STATUS_FORBIDDEN_PUNCT = re.compile(
+    r"[，。；：！？、,.!?;:()（）\[\]【】{}<>《》\"'`~@#$%^&*+=\\/|｜]"
+)
+ZH_FLEX_STATUS_ALLOWED = re.compile(r"^[\u3400-\u9fffA-Za-z0-9-]+$")
+EN_FLEX_STATUS_ALLOWED = re.compile(r"^[A-Za-z][A-Za-z0-9 -]*$")
+URL_OR_FILE_EXT_PATTERN = re.compile(r"(?:https?://|file://|~/|\.[a-z0-9]{1,5}\b)", re.IGNORECASE)
+ERROR_STATUS_PATTERN = re.compile(
+    r"^(?:(?:type|syntax|reference|range)?error|exception|fatal|panic)\s*:|"
+    r"^traceback\s*\(|^uncaught\s+\w*error\b|^invalid\s+[a-z0-9_-]+\s+name\b|^failed\s+to\s+",
+    re.IGNORECASE,
+)
 GENERIC_SUMMARIES = {
     "zh": frozenset(
         {"当前任务", "新会话", "任务", "问题", "方案", "项目", "会话", "标题", "工作", "需求", "处理首条请求"}
@@ -113,12 +181,124 @@ def strip_worktree_prefix(value: str) -> str:
     return WORKTREE_PREFIX_PATTERN.sub("", value).strip()
 
 
-def normalize_status(value: str, language: str) -> str:
+def normalize_status(
+    value: str,
+    language: str,
+    custom_statuses: tuple[str, ...] = (),
+) -> str:
     cleaned = value.strip()
     if cleaned in VALID_STATUSES[language]:
         return cleaned
     key = cleaned.casefold() if language == "en" else cleaned
-    return STATUS_ALIASES.get(language, {}).get(key, cleaned)
+    aliased = STATUS_ALIASES.get(language, {}).get(key)
+    if aliased is not None:
+        return aliased
+    if custom_statuses:
+        if language == "en":
+            for item in custom_statuses:
+                if item.casefold() == key:
+                    return item
+        elif cleaned in custom_statuses:
+            return cleaned
+    return cleaned
+
+
+def normalize_custom_statuses(values: Any) -> tuple[str, ...]:
+    if not isinstance(values, (list, tuple, set)):
+        return ()
+    seen: set[str] = set()
+    output: list[str] = []
+    for item in values:
+        if not isinstance(item, str):
+            continue
+        cleaned = re.sub(r"\s+", " ", item).strip()
+        if not cleaned or "｜" in cleaned or "|" in cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        output.append(cleaned)
+    return tuple(output)
+
+
+def is_valid_flexible_status(value: str, language: str) -> bool:
+    cleaned = re.sub(r"\s+", " ", value).strip()
+    if not cleaned or "｜" in cleaned or "|" in cleaned:
+        return False
+    if (
+        STATUS_FORBIDDEN_PUNCT.search(cleaned)
+        or URL_OR_FILE_EXT_PATTERN.search(cleaned)
+        or SENSITIVE_PROMPT_PATTERN.search(cleaned)
+        or ERROR_STATUS_PATTERN.search(cleaned)
+    ):
+        return False
+    if language == "en":
+        if CJK_CHARACTER_PATTERN.search(cleaned) or not EN_FLEX_STATUS_ALLOWED.fullmatch(cleaned):
+            return False
+        words = [part for part in cleaned.split(" ") if part]
+        byte_len = len(cleaned.encode("utf-8"))
+        return 1 <= len(words) <= 3 and 2 <= byte_len <= 24
+    if not ZH_FLEX_STATUS_ALLOWED.fullmatch(cleaned) or re.search(r"[的了吗呢吧啊呀]$", cleaned):
+        return False
+    cjk_count = sum(1 for ch in cleaned if "\u3400" <= ch <= "\u9fff")
+    byte_len = len(cleaned.encode("utf-8"))
+    return cjk_count >= 2 and 2 <= len(cleaned) <= 8 and byte_len <= 18
+
+
+def is_valid_status(
+    value: str,
+    language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
+) -> bool:
+    cleaned = normalize_status(value, language, custom_statuses=custom_statuses)
+    if not cleaned:
+        return False
+    if cleaned in VALID_STATUSES[language]:
+        return True
+    if custom_statuses and cleaned in custom_statuses:
+        return True
+    if status_mode == "strict":
+        return False
+    return is_valid_flexible_status(cleaned, language)
+
+
+def is_known_auto_status(
+    value: str,
+    language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
+) -> bool:
+    """判断无基线标题的状态段是否属于已知自动状态（区分 AI 常用/配置状态与用户手写状态）。"""
+    cleaned = normalize_status(value, language, custom_statuses=custom_statuses)
+    if not cleaned:
+        return False
+    if cleaned in VALID_STATUSES[language]:
+        return True
+    if custom_statuses and cleaned in custom_statuses:
+        return True
+    if status_mode == "strict":
+        return False
+    rec = RECOMMENDED_FLEXIBLE_STATUSES.get(language, frozenset())
+    if language == "en":
+        return any(item.casefold() == cleaned.casefold() for item in rec)
+    return cleaned in rec
+
+
+def is_pre_implementation_status(status: str, language: str) -> bool:
+    canonical = normalize_status(status, language)
+    if not canonical:
+        return True
+    pre = PRE_IMPLEMENTATION_STATUSES.get(language, PRE_IMPLEMENTATION_STATUSES["zh"])
+    if language == "en":
+        if any(item.casefold() == canonical.casefold() for item in pre):
+            return True
+        return bool(EN_PRE_IMPL_PATTERN.search(canonical))
+    if canonical in pre:
+        return True
+    if ZH_STRONG_IMPL_PATTERN.search(canonical):
+        return False
+    return bool(ZH_PRE_IMPL_PATTERN.search(canonical))
 
 
 def parse_title(value: str, language: str) -> list[str] | None:
@@ -133,13 +313,17 @@ def parse_title(value: str, language: str) -> list[str] | None:
     return parts
 
 
-def parse_requested_title(value: str, language: str) -> list[str] | None:
-    """解析模型写入的请求标题，并在单一入口统一执行零歧义状态归一化。"""
+def parse_requested_title(
+    value: str,
+    language: str,
+    custom_statuses: tuple[str, ...] = (),
+) -> list[str] | None:
+    """解析模型写入的请求标题，并在单一入口统一执行零歧义状态与自定义词大小写归一化。"""
     parts = parse_title(value, language)
     if parts is None:
         return None
     normalized = parts.copy()
-    normalized[0] = normalize_status(normalized[0], language)
+    normalized[0] = normalize_status(normalized[0], language, custom_statuses=custom_statuses)
     return normalized
 
 
@@ -162,14 +346,14 @@ def should_auto_lock_middle(
     turn_count: int,
     language: str,
 ) -> bool:
-    """实施阶段（且非泛泛占位词）提前定型锁定，或满 5 轮硬上限兜底锁定。"""
+    """实施/交付阶段（非前期探索/等待态且非泛泛占位词）提前定型锁定，或满 5 轮硬上限兜底锁定。"""
     text = middle.strip()
     if not text:
         return False
     canonical_status = normalize_status(status, language)
     generic = GENERIC_SUMMARIES.get(language, GENERIC_SUMMARIES["zh"])
     is_generic = (text.casefold() if language == "en" else text) in generic
-    if canonical_status in IMPLEMENTATION_STATUSES.get(language, IMPLEMENTATION_STATUSES["zh"]) and not is_generic:
+    if canonical_status and not is_pre_implementation_status(canonical_status, language) and not is_generic:
         return True
     return turn_count >= SUMMARY_LOCK_MAX_TURNS
 
@@ -252,7 +436,7 @@ def writing_guidance(
     if language == "en":
         provisional_context = (
             "The middle part captures the core functional change of the whole session; "
-            "refine it within 5 turns—it auto-locks upon entering Building/Testing/Fixing/Completed or by turn 5. "
+            "refine it within 5 turns—it auto-locks upon entering implementation/delivery or by turn 5. "
             "This session has no finalized core change yet: write the file once before replying, "
             "even if this turn is only conversation and uses no other tool. "
             if provisional
@@ -264,14 +448,16 @@ def writing_guidance(
             'possible in the turn with one line in the form "'
             'Status | Core change | Current progress". The desktop app applies '
             "it immediately; the CLI applies it on the next UserPromptSubmit. For unlocked "
-            "automatic status updates, use Chatting, Scoping, Planning, Building, Testing, "
-            "Fixing, Awaiting confirmation, Completed, or Paused; use Chatting for casual "
-            "conversation or Q&A that needs no hands-on work. Preserve locked parts; a manually "
-            "locked status may use other words. No write is needed while the title is "
-            "accurate. Do not mention title updates to the user."
+            "automatic status updates, prefer Chatting, Scoping, Planning, Building, Testing, "
+            "Fixing, Awaiting confirmation, Completed, or Paused (use Chatting for casual "
+            "conversation or Q&A); when a specific phase or environment matters, use a concise "
+            "1–3 word status without punctuation (e.g. Investigating, Reviewing, Prod deploy, "
+            "Prod QA, Operating, Blocked). Preserve locked parts; a manually locked status may "
+            "use other words. No write is needed while the title is accurate. Do not mention "
+            "title updates to the user."
         )
     provisional_context = (
-        "中间段概括整个会话的核心功能改动，在 5 轮内定型（进入开发中/测试/修复/已完成或满 5 轮自动锁定不再改）。"
+        "中间段概括整个会话的核心功能改动，在 5 轮内定型（进入实施/交付态或满 5 轮自动锁定不再改）。"
         "本会话中间段尚未定型：即使只是聊天、只回复不用其他工具，也要在回复前先写一次。"
         if provisional
         else "已定型的核心改动中间段保持不变。"
@@ -280,9 +466,9 @@ def writing_guidance(
         f"会话标题文件：{title_file}。{lock_context}{provisional_context}"
         "阶段或进展变化时，在本轮尽早用 Write 工具覆盖写入一行"
         "「状态｜核心改动｜当前进展」；桌面端写入后立即生效，"
-        "命令行在下一次提交消息时应用。未锁定的自动状态更新从聊天、摸底、方案、"
-        "开发中、测试、修复、待确认、已完成、搁置中选择；"
-        "闲聊或问答、不需要动手干活时用「聊天」。"
+        "命令行在下一次提交消息时应用。未锁定的自动状态更新优先从聊天、摸底、方案、"
+        "开发中、测试、修复、待确认、已完成、搁置中选择（闲聊或问答、不需要动手干活时用「聊天」），"
+        "需要细分环节或环境时可直接用 2–6 字无标点短状态（如调研、排查、审查中、测试发版中、待发布、生产发布中、生产验收中、运维中、运行中、受阻）。"
         "保留已锁定字段；人工锁定的状态可用其他词。"
         "标题仍准确时不要写，写入时不要向用户提起。"
     )

@@ -365,3 +365,34 @@ test("DSH 中间段在进入实施阶段提前定型锁定，且满 5 轮硬锁�
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.equal(state.refreshCalls, refreshBefore);
 });
+
+test("DSH 支持默认灵活状态与 strict + customStatuses 配置", async () => {
+  const { apply } = await indexPromise;
+  const flex = createMockContext();
+  apply(flex.ctx, { language: "zh", maxTitleBytes: 80 });
+  const flexSession = createSession([userEvent(1, "发版成本票二期")]);
+  flex.state.session = flexSession;
+  const rFlex = await flex.tools[0].execute(
+    { status: "生产发布中", summary: "成本票二期上线", progress: "滚动发布" },
+    { agent: { session: flexSession }, signal: new AbortController().signal },
+  );
+  assert.equal(rFlex.title, "生产发布中｜成本票二期上线｜滚动发布");
+
+  const strict = createMockContext();
+  apply(strict.ctx, { language: "zh", maxTitleBytes: 80, statusMode: "strict", customStatuses: ["审查中"] });
+  const strictSession = createSession([userEvent(1, "代码审查")]);
+  strict.state.session = strictSession;
+  await assert.rejects(
+    () =>
+      strict.tools[0].execute(
+        { status: "生产发布中", summary: "严格模式", progress: "拒绝" },
+        { agent: { session: strictSession }, signal: new AbortController().signal },
+      ),
+    /状态词不合法/,
+  );
+  const rCustom = await strict.tools[0].execute(
+    { status: "审查中", summary: "严格模式", progress: "核对改动" },
+    { agent: { session: strictSession }, signal: new AbortController().signal },
+  );
+  assert.equal(rCustom.title, "审查中｜严格模式｜核对改动");
+});

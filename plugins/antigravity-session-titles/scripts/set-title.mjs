@@ -186,6 +186,8 @@ export async function executeSetTitle({
       language: activeLanguage,
       maxBytes: config.maxTitleBytes,
       messages: fallbackMessages,
+      statusMode: config.statusMode,
+      customStatuses: config.customStatuses,
     });
 
     if (merged.error) {

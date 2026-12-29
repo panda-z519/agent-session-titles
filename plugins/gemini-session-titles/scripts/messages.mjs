@@ -5,14 +5,16 @@
 export const MESSAGES = {
   zh: {
     toolDescription:
-      "维护 Gemini CLI 会话三段式标题：状态｜核心改动｜当前进展。实时更新终端标题栏，并在会话结束时同步到会话摘要。中间段用 4–12 字概括整个会话的核心功能改动，前 5 轮内定型，进入开发中/测试/修复/已完成或满 5 轮后自动锁定不再改动；常规推进阶段不传 summary，标题仍准确时不要调用。",
-    statusDescription: "状态词：聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置",
+      "维护 Gemini CLI 会话三段式标题：状态｜核心改动｜当前进展。实时更新终端标题栏，并在会话结束时同步到会话摘要。状态优先用常用词，也可按环节/环境使用 2–6 字无标点短状态（如审查中、生产发布中、生产验收中、运维中）。中间段用 4–12 字概括整个会话的核心功能改动，前 5 轮内定型，进入实施/交付态或满 5 轮后自动锁定不再改动；常规推进阶段不传 summary，标题仍准确时不要调用。",
+    statusDescription:
+      "状态词：常用词为聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置；需要细分环节或环境时可直接用 2–6 字无标点短状态（如调研、排查、审查中、生产发布中、生产验收中、运维中、待发布、受阻）",
     progressDescription: "当前进展，简短词组，不能包含分隔符 ｜ 或 |",
     summaryDescription:
       "整个会话的核心功能改动描述（4–12 字）；首次调用时提供，仅前 5 轮内目标更明确时修正，定型后无需再传",
     legacyInitialDescription: "兼容旧字段，新调用请使用 summary",
     sessionIdDescription: "可选：会话 ID；省略时自动匹配当前工作目录的活跃会话",
-    statusInvalid: "状态词不合法；请使用：聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置。",
+    statusInvalid:
+      "状态词不合法；请使用常用状态（聊天、摸底、方案、开发中、测试、修复、待确认、已完成、搁置）或 2–6 字无标点短状态（如审查中、生产发布中、生产验收中）。",
     progressEmpty: "当前进展不能为空。",
     separator: "状态、会话摘要和当前进展里不能包含分隔符（｜ 或 |）。",
     length: "标题超出长度预算；请缩短当前进展或会话摘要。",
@@ -41,16 +43,16 @@ export const MESSAGES = {
   },
   en: {
     toolDescription:
-      "Maintain the Gemini CLI session's three-part title: Status | Core change | Current progress. Updates the live terminal title immediately and persists the summary on session end. The middle segment describes the core functional change and auto-locks once entering Building/Testing/Fixing/Completed or by turn 5; omit summary on routine phase updates.",
+      "Maintain the Gemini CLI session's three-part title: Status | Core change | Current progress. Updates the live terminal title immediately and persists the summary on session end. Prefer core statuses or use a concise 1–3 word status when a specific phase or environment matters (e.g. Reviewing, Prod deploy, Prod QA). The middle segment describes the core functional change and auto-locks once entering implementation/delivery or by turn 5; omit summary on routine phase updates.",
     statusDescription:
-      "Status word: Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused",
+      "Status word: core options are Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused; may also be a concise 1–3 word status without punctuation (e.g. Reviewing, Prod deploy, Prod QA, Operating, Blocked)",
     progressDescription: "Current progress, a short phrase without separators | or ｜",
     summaryDescription:
       "Concise core functional change of the whole session (2–8 words); provide on first call, refine only within 5 turns before it locks, and omit once finalized",
     legacyInitialDescription: "Legacy alias; use summary in new calls",
     sessionIdDescription: "Optional session ID; defaults to the active session for the current working directory",
     statusInvalid:
-      "Invalid status word; use Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, or Paused.",
+      "Invalid status word; use Chatting, Scoping, Planning, Building, Testing, Fixing, Awaiting confirmation, Completed, Paused, or a concise 1–3 word status without punctuation (e.g. Reviewing, Prod deploy, Prod QA).",
     progressEmpty: "Current progress must not be empty.",
     separator: "Status, session summary, and current progress must not contain separators (｜ or |).",
     length: "The title exceeds its byte budget; shorten the current progress or session summary.",

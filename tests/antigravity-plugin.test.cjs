@@ -631,3 +631,62 @@ test("Antigravity 跨语言手改包含自定义状态词时自动锁定 status 
   assert.equal(next.summary_auto_locked, true);
   assert.deepEqual(next.locked_segments, ["status"]);
 });
+
+test("Antigravity 支持灵活状态（审查中/生产发布中/生产验收中）与 strict 配置模式", async () => {
+  const { handleHookPayload } = await importScript(path.join(AGY_SCRIPTS, "hook.mjs"));
+  const { executeSetTitle, parseCliArgs } = await importScript(path.join(AGY_SCRIPTS, "set-title.mjs"));
+  const dataDir = makeTempDir("agy-flex-");
+  const cid = "agy-flex-conv-001";
+  const server = await createMockConversationServer({
+    [cid]: {
+      id: cid,
+      metadata: { rootConversationId: cid, parentConversationId: "" },
+      annotations: { title: "Auto" },
+      state: { summary: "灵活状态验证" },
+    },
+  });
+  const env = {
+    ANTIGRAVITY_TITLE_DATA_DIR: dataDir,
+    ANTIGRAVITY_LS_ADDRESS: server.address,
+    ANTIGRAVITY_CSRF_TOKEN: "csrf-flex",
+    ANTIGRAVITY_CONVERSATION_ID: cid,
+  };
+  try {
+    await handleHookPayload({ hookEventName: "SessionStart", conversationId: cid }, env);
+    const r1 = await executeSetTitle({
+      args: parseCliArgs(["--status", "审查中", "--summary", "灵活状态体系", "--progress", "复核代码"]),
+      env,
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.title, "审查中｜灵活状态体系｜复核代码");
+    assert.equal(r1.summaryAutoLocked, true);
+
+    const r2 = await executeSetTitle({
+      args: parseCliArgs(["--status", "生产发布中", "--progress", "滚动发布"]),
+      env,
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.title, "生产发布中｜灵活状态体系｜滚动发布");
+
+    fs.writeFileSync(
+      path.join(dataDir, "config.json"),
+      JSON.stringify({ language: "zh", statusMode: "strict", customStatuses: ["生产验收中"] }),
+    );
+    const blocked = await executeSetTitle({
+      args: parseCliArgs(["--status", "灰度观察", "--progress", "看指标"]),
+      env,
+    });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, "invalid_status");
+
+    const allowed = await executeSetTitle({
+      args: parseCliArgs(["--status", "生产验收中", "--progress", "核验接口"]),
+      env,
+    });
+    assert.equal(allowed.ok, true);
+    assert.equal(allowed.title, "生产验收中｜灵活状态体系｜核验接口");
+  } finally {
+    await server.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

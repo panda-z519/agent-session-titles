@@ -36,7 +36,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `scripts/title.mjs` | 三段式标题纯函数（与 DSH / Antigravity / Gemini CLI 一致的 9 状态词、零歧义变体归一化、会话摘要、UTF-8 96 字节预算与按段裁剪）。 |
+| `scripts/title.mjs` | 三段式标题纯函数（与 DSH / Antigravity / Gemini CLI 一致的推荐状态词典 + 受控自由短语护栏、可选 `strict` 模式与 `customStatuses`、零歧义变体归一化、会话摘要、UTF-8 96 字节预算与按段裁剪）。 |
 | `scripts/t3-bridge.mjs` | 只读查询与官方写入桥接：优先只读查询 `statev2.sqlite`（`?mode=ro`，用十六进制字面量绑定 `thread_id` 杜绝 SQL 注入）合并 `t3 thread show --messages 0 --json`，获取 `title`、`titleRenamed`、`lineage`、`runCount`；写入仅走官方 `acp-mcp-call t3_thread_update`，绝不直写 SQLite。 |
 | `scripts/state.mjs` | 文件锁、本地状态持久化（`~/.t3/session-titles/state/<id>.json`）、`titleRenamed` 接管判定、`pending_title` 防漏调误锁对账、段锁与自由格式整名保护。 |
 | `scripts/mcp-server.mjs` | 零依赖 Stdio JSON-RPC 2.0 MCP 服务，暴露 `set_session_title` 工具，工具描述自带跨 Provider 规则提示。 |

@@ -383,22 +383,23 @@ class SessionTitleStateTests(unittest.TestCase):
         session_id = "invalid-sidecar-title"
         self.add_thread(session_id, "App 初始标题")
         self.run_hook("SessionStart", session_id, "startup")
-        self.write_title(session_id, "新状态词｜会话标题自动化｜不在白名单")
+        self.write_title(session_id, "超长非法状态描述句子｜会话标题自动化｜超出护栏")
         self.run_hook("Stop", session_id)
         self.assertEqual(self.get_name(session_id), "App 初始标题")
         self.assertEqual(self.read_state(session_id)["last_result"], "invalid_title")
         self.assertTrue(self.title_path(session_id).exists())
 
     def test_chinese_context_lists_statuses_and_reports_rejected_title(self) -> None:
-        # 复现真实会话：中文提示不列状态词，Agent 写了「进行中」被静默拒绝
         session_id = "chat-invalid-status"
         self.add_thread(session_id)
         start = self.run_hook("SessionStart", session_id, "startup")
         context = start["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("状态从聊天、摸底、方案", context)
+        self.assertIn("状态优先从聊天、摸底、方案", context)
+        self.assertIn("生产发布中", context)
         self.assertIn("即使本轮只是聊天", context)
 
-        self.write_title(session_id, "进行中｜聊聊身体近况｜已收到近况")
+        # 含非法标点的状态词会被拦截并反馈「未生效」
+        self.write_title(session_id, "进行中！｜聊聊身体近况｜已收到近况")
         self.set_name(session_id, "记录近期身体状况")
         self.run_hook("PostToolUse", session_id)
         self.assertEqual(self.read_state(session_id)["last_result"], "invalid_title")
@@ -410,6 +411,55 @@ class SessionTitleStateTests(unittest.TestCase):
         self.assertEqual(self.get_name(session_id), "聊天｜聊聊身体近况｜已收到近况")
         after = self.run_hook("UserPromptSubmit", session_id)
         self.assertNotIn("未生效", after["hookSpecificOutput"]["additionalContext"])
+
+    def test_flexible_statuses_and_strict_mode_config(self) -> None:
+        # 1. 默认灵活模式支持「审查中」「生产发布中」「生产验收中」且进入交付态自动锁定中间段
+        flex_sid = "codex-flex-status"
+        self.add_thread(flex_sid, "初始自动标题")
+        self.run_hook("SessionStart", flex_sid, "startup")
+        self.write_title(flex_sid, "生产发布中｜发布成本票二期｜滚动重启 K3s")
+        self.run_hook("PostToolUse", flex_sid)
+        self.assertEqual(self.get_name(flex_sid), "生产发布中｜发布成本票二期｜滚动重启 K3s")
+
+        self.write_title(flex_sid, "生产验收中｜试图改写中间段｜线上接口核验")
+        self.run_hook("PostToolUse", flex_sid)
+        self.assertEqual(self.get_name(flex_sid), "生产验收中｜发布成本票二期｜线上接口核验")
+
+        # 2. strict 模式拒绝未配置灵活词，但放行 customStatuses
+        config_file = self.title_dir / "config.json"
+        config_file.write_text(
+            json.dumps(
+                {"language": "zh", "statusMode": "strict", "customStatuses": ["审查中"]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        strict_sid = "codex-strict-status"
+        self.add_thread(strict_sid, "严格模式初始名")
+        self.run_hook("SessionStart", strict_sid, "startup")
+        self.write_title(strict_sid, "生产发布中｜严格模式拒绝｜测试")
+        self.run_hook("Stop", strict_sid)
+        self.assertEqual(self.get_name(strict_sid), "严格模式初始名")
+        self.assertEqual(self.read_state(strict_sid)["last_result"], "invalid_title")
+
+        self.write_title(strict_sid, "审查中｜严格模式自定义放行｜代码复核")
+        self.run_hook("Stop", strict_sid)
+        self.assertEqual(self.get_name(strict_sid), "审查中｜严格模式自定义放行｜代码复核")
+
+        # 3. 英文 customStatuses 大小写归一化与 JS 端一致
+        config_file.write_text(
+            json.dumps(
+                {"language": "en", "statusMode": "strict", "customStatuses": ["Prod Deploy"]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        en_sid = "codex-en-custom-case"
+        self.add_thread(en_sid, "Initial title")
+        self.run_hook("SessionStart", en_sid, "startup")
+        self.write_title(en_sid, "prod deploy | Billing v2 | Rollout")
+        self.run_hook("Stop", en_sid)
+        self.assertEqual(self.get_name(en_sid), "Prod Deploy | Billing v2 | Rollout")
 
     def test_database_write_failure_keeps_title_for_retry(self) -> None:
         session_id = "retry-session"

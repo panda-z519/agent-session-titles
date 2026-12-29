@@ -13,6 +13,40 @@ export const IMPLEMENTATION_STATUSES = {
   en: ["Building", "Testing", "Fixing", "Completed"],
 };
 
+export const STATUS_MODES = ["flexible", "strict"];
+export const DEFAULT_STATUS_MODE = "flexible";
+
+// 前期探索/等待态：这些状态本身不触发“进入实施阶段提前锁定中间段”，其余合法执行/审查/发布/验收态均触发提前定型。
+export const PRE_IMPLEMENTATION_STATUSES = {
+  zh: ["聊天", "摸底", "调研", "排查", "方案", "待确认", "搁置"],
+  en: [
+    "Chatting",
+    "Scoping",
+    "Researching",
+    "Investigating",
+    "Planning",
+    "Awaiting confirmation",
+    "Paused",
+  ],
+};
+
+const ZH_PRE_IMPL_PATTERN =
+  /(?:聊天|闲聊|问答|咨询|摸底|调研|排查|方案|规划|讨论|待确认|待拍板|待审批|待评审|确认中|搁置|暂缓)/u;
+const ZH_STRONG_IMPL_PATTERN = /(?:开发中|修复中|实施中|审查中|发布中|发版中|部署中|验收中|上线中|已完成)/u;
+const EN_PRE_IMPL_PATTERN =
+  /\b(?:chat(?:ting)?|scop(?:e|ing)|research(?:ing)?|investigat(?:e|ing|ion)|plan(?:ning)?|paus(?:e|ed|ing)|hold(?:ing)?|(?:await(?:ing)?|wait(?:ing)?|pending|need(?:ing)?)\s+confirm\w*|confirming)\b/iu;
+
+const STATUS_FORBIDDEN_PUNCT =
+  /[，。；：！？、,.!?;:()（）\[\]【】{}<>《》"'`~@#$%^&*+=\\\/|｜]/u;
+const ZH_FLEX_STATUS_ALLOWED = /^[\u3400-\u9fffA-Za-z0-9-]+$/u;
+const EN_FLEX_STATUS_ALLOWED = /^[A-Za-z][A-Za-z0-9 -]*$/u;
+const CJK_OR_EAST_ASIAN_PATTERN = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/u;
+const URL_OR_FILE_EXT_PATTERN = /(?:https?:\/\/|file:\/\/|~\/|\.[a-z0-9]{1,5}\b)/iu;
+const STATUS_ERROR_PATTERN =
+  /^(?:(?:type|syntax|reference|range)?error|exception|fatal|panic)\s*:|^traceback\s*\(|^uncaught\s+\w*error\b|^invalid\s+[a-z0-9_-]+\s+name\b|^failed\s+to\s+/iu;
+const SENSITIVE_PATTERN =
+  /(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|passwd|secret|authorization\s*:|bearer\s+[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{8,}|密码|密钥|令牌|-----BEGIN [A-Z ]+PRIVATE KEY-----)/iu;
+
 export const STATUSES = {
   zh: ["聊天", "摸底", "方案", "开发中", "测试", "修复", "待确认", "已完成", "搁置"],
   en: [
@@ -157,10 +191,68 @@ export function formatTitle(parts, language) {
   return normalized.join(separator);
 }
 
-/** 校验状态词（支持零歧义变体归一化）；返回规范化后的状态或 null。 */
-export function validateStatus(value, language) {
+/** 判断在灵活模式下是否为合法的受控状态短语（防长句、标点、路径、报错、跨语言混写）。 */
+export function isValidFlexibleStatus(value, language) {
   const normalized = normalizeText(value);
-  if (!normalized) {
+  if (!normalized || hasSeparator(normalized)) {
+    return false;
+  }
+  if (
+    STATUS_FORBIDDEN_PUNCT.test(normalized) ||
+    URL_OR_FILE_EXT_PATTERN.test(normalized) ||
+    SENSITIVE_PATTERN.test(normalized) ||
+    STATUS_ERROR_PATTERN.test(normalized)
+  ) {
+    return false;
+  }
+  if (language === "en") {
+    if (CJK_OR_EAST_ASIAN_PATTERN.test(normalized) || !EN_FLEX_STATUS_ALLOWED.test(normalized)) {
+      return false;
+    }
+    const words = normalized.split(/\s+/u).filter(Boolean);
+    const bytes = Buffer.byteLength(normalized, "utf8");
+    return words.length >= 1 && words.length <= 3 && bytes >= 2 && bytes <= 24;
+  }
+  if (!ZH_FLEX_STATUS_ALLOWED.test(normalized) || /[的了吗呢吧啊呀]$/u.test(normalized)) {
+    return false;
+  }
+  const chars = [...normalized];
+  const cjkCount = chars.filter((character) => /[\u3400-\u9fff]/u.test(character)).length;
+  const bytes = Buffer.byteLength(normalized, "utf8");
+  return cjkCount >= 2 && chars.length >= 2 && chars.length <= 8 && bytes <= 18;
+}
+
+/** 标准化自定义状态列表。 */
+export function normalizeCustomStatuses(customStatuses) {
+  if (!Array.isArray(customStatuses)) {
+    return [];
+  }
+  const seen = new Set();
+  const output = [];
+  for (const item of customStatuses) {
+    const cleaned = normalizeText(item);
+    if (!cleaned || hasSeparator(cleaned) || seen.has(cleaned)) {
+      continue;
+    }
+    seen.add(cleaned);
+    output.push(cleaned);
+  }
+  return output;
+}
+
+/**
+ * 校验状态词：
+ * 1. 优先命中内置推荐词与零歧义变体别名（如「测试中」→「测试」）；
+ * 2. 其次命中 customStatuses；
+ * 3. strict 模式未命中则拒绝；flexible 模式（默认）放行受控短语（中文 2–6 字无标点，英文 1–3 词）。
+ */
+export function validateStatus(
+  value,
+  language,
+  { statusMode = DEFAULT_STATUS_MODE, customStatuses = [] } = {},
+) {
+  const normalized = normalizeText(value);
+  if (!normalized || hasSeparator(normalized)) {
     return null;
   }
   const list = STATUSES[language] ?? STATUSES.zh;
@@ -169,7 +261,45 @@ export function validateStatus(value, language) {
   }
   const aliases = STATUS_ALIASES[language] ?? STATUS_ALIASES.zh;
   const key = language === "en" ? normalized.toLowerCase() : normalized;
-  return aliases[key] ?? null;
+  if (aliases[key]) {
+    return aliases[key];
+  }
+  const customs = normalizeCustomStatuses(customStatuses);
+  if (customs.length > 0) {
+    const matched =
+      language === "en"
+        ? customs.find((item) => item.toLowerCase() === normalized.toLowerCase())
+        : customs.find((item) => item === normalized);
+    if (matched) {
+      return matched;
+    }
+  }
+  if (statusMode === "strict") {
+    return null;
+  }
+  return isValidFlexibleStatus(normalized, language) ? normalized : null;
+}
+
+/** 判断状态是否属于前期探索/等待态（不触发中间段提前锁定）。 */
+export function isPreImplementationStatus(status, language = "zh") {
+  const canonical = validateStatus(status, language) ?? normalizeText(status);
+  if (!canonical) {
+    return true;
+  }
+  const preList = PRE_IMPLEMENTATION_STATUSES[language] ?? PRE_IMPLEMENTATION_STATUSES.zh;
+  if (language === "en") {
+    if (preList.some((item) => item.toLowerCase() === canonical.toLowerCase())) {
+      return true;
+    }
+    return EN_PRE_IMPL_PATTERN.test(canonical);
+  }
+  if (preList.includes(canonical)) {
+    return true;
+  }
+  if (ZH_STRONG_IMPL_PATTERN.test(canonical)) {
+    return false;
+  }
+  return ZH_PRE_IMPL_PATTERN.test(canonical);
 }
 
 /** 生成首条用户消息的短摘要。 */
@@ -319,7 +449,7 @@ function isConcreteSummary(summary, language) {
 
 /**
  * 判断本次写入后是否应自动定型并锁定中间段（核心功能改动描述）：
- * 1. 进入实施阶段（开发中/测试/修复/已完成）且中间段为具体改动描述（非占位词、非路径/口语废话）→ 立即提前定型；
+ * 1. 进入实施/交付阶段（非前期探索/等待态，且中间段为具体改动描述）→ 立即提前定型；
  * 2. 达到第 5 轮（turnCount >= SUMMARY_LOCK_MAX_TURNS）且中间段非空 → 硬上限兜底锁定。
  */
 export function shouldAutoLockSummary({ status, summary, turnCount = 0, language = "zh" } = {}) {
@@ -328,8 +458,11 @@ export function shouldAutoLockSummary({ status, summary, turnCount = 0, language
     return false;
   }
   const canonicalStatus = validateStatus(status, language) ?? normalizeText(status);
-  const implStatuses = IMPLEMENTATION_STATUSES[language] ?? IMPLEMENTATION_STATUSES.zh;
-  if (implStatuses.includes(canonicalStatus) && isConcreteSummary(normalizedSummary, language)) {
+  if (
+    canonicalStatus &&
+    !isPreImplementationStatus(canonicalStatus, language) &&
+    isConcreteSummary(normalizedSummary, language)
+  ) {
     return true;
   }
   if (typeof turnCount === "number" && turnCount >= SUMMARY_LOCK_MAX_TURNS) {
@@ -722,7 +855,17 @@ export function foldTitleStateEvent(state, data, { turnCount = 0, ourProviderId 
  * 合并当前标题、段锁和 Agent 参数，生成最终三段式标题。
  * @returns {{title:string, parts:string[], language:'zh'|'en', locked:string[]}|{error:string}}
  */
-export function mergeTitle({ current, state, args, language, maxBytes, messages, firstMessage }) {
+export function mergeTitle({
+  current,
+  state,
+  args,
+  language,
+  maxBytes,
+  messages,
+  firstMessage,
+  statusMode = DEFAULT_STATUS_MODE,
+  customStatuses = [],
+}) {
   if (state?.whole) {
     return { error: "whole" };
   }
@@ -743,11 +886,12 @@ export function mergeTitle({ current, state, args, language, maxBytes, messages,
   let status;
   let initial;
   let progress;
+  const statusOptions = { statusMode, customStatuses };
 
   if (currentParsed) {
     status = locks.includes("status")
       ? currentParsed.parts[0]
-      : validateStatus(input.status, targetLanguage);
+      : validateStatus(input.status, targetLanguage, statusOptions);
     initial = locks.includes("initial_request")
       ? currentParsed.parts[1]
       : summaryInput || currentParsed.parts[1];
@@ -757,7 +901,7 @@ export function mergeTitle({ current, state, args, language, maxBytes, messages,
   } else {
     status = locks.includes("status")
       ? normalizeText(input.status)
-      : validateStatus(input.status, targetLanguage);
+      : validateStatus(input.status, targetLanguage, statusOptions);
     initial =
       summaryInput ||
       summarizeConversation(messageTexts, targetLanguage, Math.max(1, maxBytes));

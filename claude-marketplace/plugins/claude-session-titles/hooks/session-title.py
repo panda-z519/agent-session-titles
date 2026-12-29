@@ -18,13 +18,14 @@ from storage import (  # noqa: E402
     ensure_title_directory,
     load_state,
     read_applied_title,
-    read_language,
+    read_config,
     read_requested_title,
     title_directory,
     write_state,
     write_text_atomically,
 )
 from title_rules import (  # noqa: E402
+    DEFAULT_STATUS_MODE,
     GENERIC_INITIAL_REQUEST,
     INITIAL_PROGRESS,
     INITIAL_STATUSES,
@@ -34,6 +35,8 @@ from title_rules import (  # noqa: E402
     format_title,
     invalid_file_context,
     io_error_context,
+    is_known_auto_status,
+    is_valid_status,
     lock_error_context,
     normalize_status,
     parse_title,
@@ -113,6 +116,9 @@ def bootstrap_state_from_current(
     session_id: str,
     current: str,
     language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """无状态基线但已有会话名时的统一初始化：合法三段式收编管理，非三段自由名称整名保护。"""
     parts = parse_title(current, language)
@@ -131,7 +137,13 @@ def bootstrap_state_from_current(
     if is_provisional:
         state["locked_parts"] = [False, False, False]
     else:
-        state["locked_parts"] = [parts[0] not in VALID_STATUSES[language], True, False]
+        status_locked = not is_known_auto_status(
+            parts[0],
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
+        )
+        state["locked_parts"] = [status_locked, True, False]
     state["applied_sync_pending"] = True
     return state
 
@@ -180,6 +192,9 @@ def resolve_state(
     state_file: Path,
     applied_file: Path,
     current: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """解析已有状态，返回 (status, state, freshly_bootstrapped)。"""
     result, state = load_state(state_file, session_id)
@@ -203,7 +218,13 @@ def resolve_state(
         return "ok", legacy_state, False
 
     if current:
-        bootstrapped = bootstrap_state_from_current(session_id, current, language)
+        bootstrapped = bootstrap_state_from_current(
+            session_id,
+            current,
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
+        )
         return "ok", bootstrapped, True
     return "missing", None, False
 
@@ -291,6 +312,9 @@ def accept_instant_title(
     current: str,
     requested: list[str] | None,
     language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
 ) -> bool:
     """桌面端 PostToolUse 会把 .txt 原文即时设为会话名。
 
@@ -303,12 +327,19 @@ def accept_instant_title(
     if current_parts is None:
         return False
     normalized_current = current_parts.copy()
-    normalized_current[0] = normalize_status(normalized_current[0], language)
+    normalized_current[0] = normalize_status(
+        normalized_current[0], language, custom_statuses=custom_statuses
+    )
     if current_parts != requested and normalized_current != requested:
         return False
 
     if state["whole_name_protected"]:
-        if requested[0] not in VALID_STATUSES[language]:
+        if not is_valid_status(
+            requested[0],
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
+        ):
             return False
         state["whole_name_protected"] = False
         state["protection_reason"] = None
@@ -324,7 +355,12 @@ def accept_instant_title(
         and state["confirmed_parts"] == requested
     ):
         return False
-    if not state["locked_parts"][0] and requested[0] not in VALID_STATUSES[language]:
+    if not state["locked_parts"][0] and not is_valid_status(
+        requested[0],
+        language,
+        status_mode=status_mode,
+        custom_statuses=custom_statuses,
+    ):
         return False
 
     for index in range(3):
@@ -348,6 +384,9 @@ def requested_parts_for_state(
     state: dict[str, Any],
     requested: list[str],
     language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
 ) -> list[str] | None:
     effective = state["effective_parts"]
     if effective is None:
@@ -357,7 +396,12 @@ def requested_parts_for_state(
         for index in range(3):
             if not state["locked_parts"][index]:
                 desired[index] = requested[index]
-    if not state["locked_parts"][0] and desired[0] not in VALID_STATUSES[language]:
+    if not state["locked_parts"][0] and not is_valid_status(
+        desired[0],
+        language,
+        status_mode=status_mode,
+        custom_statuses=custom_statuses,
+    ):
         return None
     if len(format_title(desired, language)) > 100:
         return None
@@ -402,10 +446,19 @@ def process_session_start(
     state_file: Path,
     applied_file: Path,
     language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
 ) -> None:
     current = current_custom_title(payload)
     result, state, bootstrapped = resolve_state(
-        session_id, language, state_file, applied_file, current
+        session_id,
+        language,
+        state_file,
+        applied_file,
+        current,
+        status_mode=status_mode,
+        custom_statuses=custom_statuses,
     )
     if result == "error":
         emit("SessionStart", context=io_error_context(language))
@@ -417,9 +470,16 @@ def process_session_start(
     if bootstrapped:
         changed = True
     else:
-        _, file_parts = read_requested_title(title_file, language)
+        _, file_parts = read_requested_title(
+            title_file, language, custom_statuses=custom_statuses
+        )
         changed = accept_instant_title(
-            state, current, file_parts, language
+            state,
+            current,
+            file_parts,
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
         ) or reconcile_current_title(state, current, language)
 
     saved, legacy_saved = persist_reconciled_state(
@@ -444,16 +504,27 @@ def process_user_prompt(
     state_file: Path,
     applied_file: Path,
     language: str,
+    *,
+    status_mode: str = DEFAULT_STATUS_MODE,
+    custom_statuses: tuple[str, ...] = (),
 ) -> None:
     current = current_custom_title(payload)
     result, state, bootstrapped = resolve_state(
-        session_id, language, state_file, applied_file, current
+        session_id,
+        language,
+        state_file,
+        applied_file,
+        current,
+        status_mode=status_mode,
+        custom_statuses=custom_statuses,
     )
     if result == "error":
         emit("UserPromptSubmit", context=io_error_context(language))
         return
 
-    requested_result, requested = read_requested_title(title_file, language)
+    requested_result, requested = read_requested_title(
+        title_file, language, custom_statuses=custom_statuses
+    )
     turn_for_pending = 1
     if state is not None:
         prev_turns = int(state.get("user_turn_count") or 0)
@@ -462,7 +533,12 @@ def process_user_prompt(
             changed = True
         else:
             changed = accept_instant_title(
-                state, current, requested, language
+                state,
+                current,
+                requested,
+                language,
+                status_mode=status_mode,
+                custom_statuses=custom_statuses,
             ) or reconcile_current_title(state, current, language)
         # 2. 若本轮已超过 5 轮且上一轮无待落盘的 .txt，先锁死中间段防止后续绕过
         next_turns = prev_turns + 1
@@ -514,7 +590,12 @@ def process_user_prompt(
     newly_initialized = state is None
     if newly_initialized:
         desired = requested.copy()
-        if desired[0] not in VALID_STATUSES[language]:
+        if not is_valid_status(
+            desired[0],
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
+        ):
             emit("UserPromptSubmit", context=invalid_file_context(title_file, language))
             return
         state = new_state(
@@ -525,7 +606,13 @@ def process_user_prompt(
         )
         state["effective_parts"] = desired.copy()
     else:
-        desired = requested_parts_for_state(state, requested, language)
+        desired = requested_parts_for_state(
+            state,
+            requested,
+            language,
+            status_mode=status_mode,
+            custom_statuses=custom_statuses,
+        )
         if desired is None:
             emit("UserPromptSubmit", context=invalid_file_context(title_file, language))
             return
@@ -596,7 +683,7 @@ def main() -> int:
     if not ensure_title_directory(directory):
         emit(event, context="会话标题目录暂时无法创建，保留现有名称。")
         return 0
-    language = read_language(directory)
+    language, status_mode, custom_statuses = read_config(directory)
     title_file = directory / f"{session_id}.txt"
     state_file = directory / f"{session_id}.state.json"
     applied_file = directory / f"{session_id}.applied"
@@ -615,6 +702,8 @@ def main() -> int:
                 state_file,
                 applied_file,
                 language,
+                status_mode=status_mode,
+                custom_statuses=custom_statuses,
             )
         else:
             process_user_prompt(
@@ -624,6 +713,8 @@ def main() -> int:
                 state_file,
                 applied_file,
                 language,
+                status_mode=status_mode,
+                custom_statuses=custom_statuses,
             )
     return 0
 

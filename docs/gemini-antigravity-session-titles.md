@@ -35,7 +35,7 @@
 | `plugin.json` | 原生插件清单，声明名称与元信息，自动出现在 Customizations 页面。 |
 | `hooks.json` | 注册 `SessionStart`（标记新会话）与 `PreToolUse`（仅对本插件纯净的 `set-title.mjs` 返回 `allow`，其他命令空输出透传）。 |
 | `rules/AGENTS.md` | 随插件启停的常驻规则，不修改用户全局 `GEMINI.md` / `AGENTS.md`，也不往对话轨迹反复注入 `systemMessage`。 |
-| `scripts/title.mjs` | 三段式纯函数（与 DSH v0.7.0 一致的「会话摘要」模型、9 个中英文状态词、UTF-8 安全截断）。 |
+| `scripts/title.mjs` | 三段式纯函数（与 DSH / T3 一致的「会话摘要」模型、推荐状态词典 + 受控自由短语护栏、可选 `strict` 模式与 `customStatuses`、UTF-8 安全截断）。 |
 | `scripts/state.mjs` | 会话状态持久化（`~/.gemini/antigravity-session-titles/state/<id>.json`）、原子锁目录、段锁对账与首轮自动起名守卫。 |
 | `scripts/api.mjs` | 基于 Node.js 原生 `fetch` 的 `ConversationService` 客户端，严禁在日志或报错中输出 CSRF 令牌。 |
 | `scripts/set-title.mjs` | 命令行改名入口：锁内拉取当前标题与跳过子代理 → 读状态对账 → 合并段锁与字节预算 → 调用 `UpdateConversation` 即时刷新侧边栏。 |
